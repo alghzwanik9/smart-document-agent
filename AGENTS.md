@@ -16,13 +16,15 @@ Language: اللغة العربية هي الأساس مع دعم اتجاه RTL
 
 | المهارة | الحزمة | السبب |
 | :--- | :--- | :--- |
-| smart-document-agent-conventions | custom | يطابق FastAPI، Streamlit: هذه المهارة تحدد الاتفاقيات والمعايير الصارمة لتطوير نظام ولوحة تحكم ذكية لتحليل واستخراج وتعديل المستندات. يجب استخدامها دائمًا عند البدء |
-| impeccable | design-craft | يطابق i18n / RTL، Dashboard UI، UI / Visual design، Architecture: Use when the user wants to design, redesign, shape, critique, audit, polish, clarify, distill, harden, optimize, adapt, animate, colorize |
-| developing-with-streamlit | python-data | يطابق Streamlit، Dashboard UI، Build quality: **[REQUIRED]** Use for ALL Streamlit tasks: creating, editing, debugging, beautifying, styling, theming, or optimizing Streamlit |
-| api-patterns | core | يطابق REST / GraphQL API، UI / Visual design: Use when designing backend APIs — choosing between REST, GraphQL, or tRPC, structuring response envelopes, configuring pagination |
-| database-design | python-data | يطابق Database، Planning: Database design principles and decision-making. Schema design, indexing strategy, ORM selection, serverless databases.. Use: When designing |
-| emil-break-ui | design-craft | يطابق UI / Visual design: Try to break a piece of UI by feeding it worst-case data — long names, unbreakable emails, one-letter names, missing fields, huge counts |
-| i18n-localization | ui-ux-design | يطابق i18n / RTL: Internationalization and localization patterns. Detecting hardcoded strings, managing translations, locale files, RTL support.. Use: When |
+| smart-document-agent-conventions | custom | اتفاقيات المشروع الصارمة: حدود النطاق، البنية، الخصوصية، والـ API وفق `blueprint.md` |
+| vulnerability-scanner | security-redteam | الأمان: فحص ثغرات OWASP، حقن النصوص/Prompt Injection، التحكم بالوصول `X-API-Key`، وحماية الأسرار وPDPL |
+| clean-code | core | المنطق وجودة الكود: تبسيط المنطق، حراس الشروط المبكرة، منع التكرار والهندسة الزائدة |
+| python-patterns | python-data | بايثون والمنطق الخلفي: أنماط FastAPI وPydantic والتزامن والـ typing |
+| testing-patterns | backend-api | الاختبارات: أنماط اختبارات الوحدة والتكامل والـ Mocking لـ `pytest` و`httpx` |
+| api-patterns | core | الباك إند: تصميم مسارات REST، المصادقة، الترقيم، وصيغ الاستجابة |
+| database-design | python-data | قاعدة البيانات: نمذجة SQLAlchemy/SQLite، الفهارس، والترقيات الآمنة |
+| developing-with-streamlit | python-data | الواجهة: تطوير لوحة تحكم Streamlit وإدارة `session_state` والأداء |
+| i18n-localization | ui-ux-design | التعريب: دعم اللغة العربية واتجاه RTL ومنع النصوص الصلبة |
 
 المهارات مثبتة في `.claude/skills` و `.agents/skills` وتُحمَّل عند الحاجة فقط؛ لا تُنسخ نصوصها هنا. قائمة ما حُقن وأسبابه في `skills.manifest.json`.
 <!-- planning-studio:skills:end -->
