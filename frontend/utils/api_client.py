@@ -95,6 +95,17 @@ class ApiClient:
                       unplaced=[int(item) for item in unplaced.split(",") if item.strip().isdigit()])
 
     # ------------------------------------------------------------------ Yahya Intelligent Office System
+    def get_intake_draft(self, document_id: int) -> dict | None:
+        try:
+            return self._request("GET", f"/documents/{document_id}/intake-draft").json()
+        except ApiError as err:
+            if err.status == 404:
+                return None
+            raise
+
+    def get_sla_alerts(self, max_days: int = 2) -> list[dict]:
+        return self._request("GET", "/yahya/cases/sla-alerts", params={"max_days": max_days}).json()
+
     def evaluate_intake(self, payload: dict) -> dict:
         return self._request("POST", "/yahya/intake/evaluate", json=payload).json()
 

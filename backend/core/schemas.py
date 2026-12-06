@@ -192,12 +192,17 @@ class PersonOut(BaseModel):
     created_at: datetime
 
 
+ActorType = Literal["human", "agent"]
+
+
 class CaseEventCreateRequest(BaseModel):
     event_type: str = "COMMENT"
     description: str
     old_value: str | None = None
     new_value: str | None = None
     reason: str | None = None
+    actor: ActorType = "human"
+    confidence: float | None = None
 
 
 class CaseEventOut(BaseModel):
@@ -211,6 +216,8 @@ class CaseEventOut(BaseModel):
     old_value: str | None = None
     new_value: str | None = None
     reason: str | None = None
+    actor: str = "human"
+    confidence: float | None = None
     created_at: datetime
 
 
@@ -242,6 +249,8 @@ class CaseCreateRequest(BaseModel):
     monetary_amount: float | None = None
     document_id: int | None = None
     initial_event_description: str | None = None
+    actor: ActorType = "human"
+    confidence: float | None = None
 
 
 class CaseOut(BaseModel):
@@ -305,4 +314,84 @@ class YahyaHierarchyOut(BaseModel):
     full_name: str
     created_at: datetime
     cases: list[CaseDetailOut] = Field(default_factory=list)
+
+
+class SlaAlertOut(BaseModel):
+    case_id: str
+    per_id: str
+    person_name: str | None = None
+    subject: str
+    domain: str
+    status: str
+    priority: str
+    computed_priority: str
+    business_days_remaining: int | None = None
+    statutory_deadline: datetime | None = None
+    reference_number: str | None = None
+    created_at: datetime
+
+
+class IntakeDraftExtraction(BaseModel):
+    """Structured extraction for non-tabular administrative, legal, audit, or correspondence documents."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    domain: Literal["PAY", "LEG", "AUD", "COR"] = "COR"
+    employee_number: str | None = None
+    full_name: str | None = None
+    national_id: str | None = None
+    subject: str | None = None
+    reference_number: str | None = None
+    monetary_amount: float | None = None
+    statutory_deadline: datetime | None = None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    @field_validator("domain", mode="before")
+    @classmethod
+    def _normalize_domain(cls, value: Any) -> str:
+        if value is None:
+            return "COR"
+        text = str(value).strip().upper()
+        return text if text in ("PAY", "LEG", "AUD", "COR") else "COR"
+
+    @field_validator("employee_number", "full_name", "national_id", "subject", "reference_number", mode="before")
+    @classmethod
+    def _clean_text(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+
+    @field_validator("monetary_amount", mode="before")
+    @classmethod
+    def _clean_amount(cls, value: Any) -> float | None:
+        return parse_amount(value)
+
+    @field_validator("statutory_deadline", mode="before")
+    @classmethod
+    def _clean_deadline(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            text = value.strip()
+            return text or None
+        return value
+
+
+class DocumentIntakeDraftOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    document_id: int
+    domain: Literal["PAY", "LEG", "AUD", "COR"]
+    employee_number: str | None = None
+    full_name: str | None = None
+    national_id: str | None = None
+    subject: str | None = None
+    reference_number: str | None = None
+    monetary_amount: float | None = None
+    statutory_deadline: datetime | None = None
+    confidence: float | None = None
+    auto_intake: bool = False
+    evaluation: IntakeEvaluationResult | None = None
+    created_at: datetime
 

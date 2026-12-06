@@ -49,18 +49,38 @@ class LearningAgent:
         self.settings = settings
 
     # ------------------------------------------------------------------ recording
-    def record(self, session: Session, field: ExtractedField) -> None:
-        """Keeps one example per corrected field: a second correction of the same field replaces the first."""
+    def record(
+        self,
+        session: Session,
+        field: ExtractedField,
+        *,
+        verified: bool = True,
+        domain: str | None = None,
+    ) -> None:
+        """Keeps one example per corrected field; only verified corrections enter ChromaDB."""
         feedback = session.scalar(select(FeedbackLoop).where(FeedbackLoop.field_id == field.id))
         if feedback is None:
             feedback = FeedbackLoop(field_id=field.id, document_id=field.document_id, field_name=field.field_name)
             session.add(feedback)
         feedback.original_value = field.original_value
         feedback.corrected_value = field.corrected_value
+        feedback.verified = bool(verified)
         session.flush()
+        if not verified:
+            if feedback.vector_id:
+                self._drop_vectors([feedback.vector_id])
+                feedback.vector_id = None
+            return
         vector_id = f"fb-{feedback.id}"
         feedback.vector_id = self._guard(
-            lambda: self.store.upsert(vector_id, field.field_name, field.original_value or "", field.corrected_value)
+            lambda: self.store.upsert(
+                vector_id,
+                field.field_name,
+                field.original_value or "",
+                field.corrected_value,
+                verified=True,
+                domain=domain,
+            )
         ) and vector_id or None
 
     def forget_field(self, session: Session, field_id: int) -> None:
@@ -76,20 +96,28 @@ class LearningAgent:
         self._drop_vectors([row.vector_id for row in rows])
 
     # ------------------------------------------------------------------ retrieval
-    def examples_for(self, text: str) -> list[LearnedCorrection]:
-        """The corrections whose wrong value is written in `text` or looks like a value in it, nearest first.
+    def examples_for(self, text: str, domain: str | None = None) -> list[LearnedCorrection]:
+        """The verified corrections whose wrong value is written in `text` or looks like a value in it, nearest first.
 
-        Two ways to find them, both decided here in code: a wrong value that appears verbatim in the text always
-        applies (this also covers free text, such as a PDF line, where cells cannot be told apart); the others come
-        from the vector index, searched with the cells of a table (a whole row would drown the value in its neighbours).
+        Only verified examples (`verified=True`) are returned, and when `domain` is provided only examples matching
+        that domain are eligible.
         """
         settings = self.settings
         if settings.learning_examples <= 0:
             return []
         found: dict[str, Neighbour] = {}
 
+        def _eligible(n: Neighbour) -> bool:
+            if not n.verified:
+                return False
+            if domain is not None and n.domain != domain:
+                return False
+            return True
+
         def keep(neighbours: list[Neighbour]) -> None:
             for n in neighbours:
+                if not _eligible(n):
+                    continue
                 if n.vector_id not in found or n.distance < found[n.vector_id].distance:
                     found[n.vector_id] = n
 

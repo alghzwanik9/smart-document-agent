@@ -183,3 +183,43 @@ def test_the_new_endpoints_need_the_key(client):
     for path in ("/feedback/corrections", "/analytics/summary"):
         assert client.get(path).status_code == 401
         assert client.get(path, headers={"X-API-Key": "wrong"}).status_code == 401
+
+
+def test_unverified_and_cross_domain_examples_are_isolated(client, learning):
+    """Unverified examples (verified=False) never enter or return from Few-Shot; domain isolates retrieval."""
+    from sqlalchemy import select
+    from database.models import ExtractedField, FeedbackLoop
+
+    document_id = uploaded(client)
+    field_id = fields_of(client, document_id)["employee_name"]["id"]
+
+    with client.app.state.db.session() as session:
+        field = session.get(ExtractedField, field_id)
+        field.corrected_value = "Auto Guess Name"
+        field.is_corrected = True
+        # Auto-suggestion (verified=False) must be stored in SQLite with verified=False and NOT pushed to ChromaDB
+        learning.record(session, field, verified=False, domain="PAY")
+        session.commit()
+
+        fb_row = session.scalar(select(FeedbackLoop).where(FeedbackLoop.field_id == field_id))
+        assert fb_row is not None
+        assert fb_row.verified is False
+        assert fb_row.vector_id is None
+
+    assert learning.store.count() == 0
+    assert learning.examples_for("Ahmed Ali") == []
+
+    # Even if an unverified entry is directly in the store, examples_for must never return it
+    learning.store.upsert("fb-unverified", "employee_name", "Ahmed Ali", "Unverified Fix", verified=False, domain="PAY")
+    learning.store.upsert("fb-pay", "employee_name", "Ahmed Ali", "Verified PAY Fix", verified=True, domain="PAY")
+    learning.store.upsert("fb-leg", "employee_name", "Ahmed Ali", "Verified LEG Fix", verified=True, domain="LEG")
+
+    pay_examples = learning.examples_for("Ahmed Ali", domain="PAY")
+    assert [e.corrected_value for e in pay_examples] == ["Verified PAY Fix"]
+
+    leg_examples = learning.examples_for("Ahmed Ali", domain="LEG")
+    assert [e.corrected_value for e in leg_examples] == ["Verified LEG Fix"]
+
+    all_verified = learning.examples_for("Ahmed Ali")
+    assert sorted(e.corrected_value for e in all_verified) == ["Verified LEG Fix", "Verified PAY Fix"]
+    assert all(e.corrected_value != "Unverified Fix" for e in all_verified)

@@ -45,6 +45,44 @@ def render_yahya_view(client: ApiClient) -> None:
                     options=list(doc_options.keys()),
                     format_func=lambda x: doc_options[x],
                 )
+                if selected_doc_id is not None and st.session_state.get("_loaded_intake_doc_id") != selected_doc_id:
+                    try:
+                        draft = client.get_intake_draft(selected_doc_id)
+                    except (Unreachable, ApiError) as err:
+                        draft = None
+                        st.warning(f"تعذّر جلب مسودة المستند: {err}")
+                    st.session_state["_loaded_intake_doc_id"] = selected_doc_id
+                    st.session_state["_loaded_intake_draft"] = draft
+                    if draft:
+                        st.session_state["intake_name"] = draft.get("full_name") or ""
+                        st.session_state["intake_emp_no"] = draft.get("employee_number") or ""
+                        st.session_state["intake_nid"] = draft.get("national_id") or ""
+                        if draft.get("domain") in ("PAY", "LEG", "AUD", "COR"):
+                            st.session_state["intake_domain"] = draft["domain"]
+                        st.session_state["intake_subj"] = draft.get("subject") or ""
+                        st.session_state["intake_ref"] = draft.get("reference_number") or ""
+                        st.session_state["intake_amount"] = float(draft.get("monetary_amount") or 0.0)
+                        raw_deadline = draft.get("statutory_deadline")
+                        parsed_deadline = None
+                        if isinstance(raw_deadline, str) and raw_deadline.strip():
+                            try:
+                                parsed_deadline = datetime.fromisoformat(
+                                    raw_deadline.strip().replace("Z", "+00:00")
+                                ).date()
+                            except ValueError:
+                                parsed_deadline = None
+                        st.session_state["intake_deadline"] = parsed_deadline
+                loaded_draft = st.session_state.get("_loaded_intake_draft")
+                if loaded_draft:
+                    conf = loaded_draft.get("confidence")
+                    conf_text = f" (ثقة الاستخراج: {conf:.0%})" if isinstance(conf, (int, float)) else ""
+                    st.info(
+                        f"تمت تعبئة الحقول تلقائياً من مسودة المستند #{selected_doc_id}{conf_text}. "
+                        "يرجى المراجعة والتعديل قبل التقييم والقيد."
+                    )
+            else:
+                st.session_state.pop("_loaded_intake_doc_id", None)
+                st.session_state.pop("_loaded_intake_draft", None)
 
         col1, col2 = st.columns(2)
         with col1:

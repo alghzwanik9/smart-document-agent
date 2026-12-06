@@ -21,6 +21,8 @@ class Neighbour:
     original_value: str
     corrected_value: str
     distance: float
+    verified: bool = True
+    domain: str | None = None
 
 
 class CorrectionStore:
@@ -45,10 +47,26 @@ class CorrectionStore:
             )
         return self._collection
 
-    def upsert(self, vector_id: str, field_name: str, original_value: str, corrected_value: str) -> None:
+    def upsert(
+        self,
+        vector_id: str,
+        field_name: str,
+        original_value: str,
+        corrected_value: str,
+        verified: bool = True,
+        domain: str | None = None,
+    ) -> None:
+        metadata: dict[str, str | bool] = {
+            "field_name": field_name,
+            "corrected_value": corrected_value,
+            "verified": bool(verified),
+        }
+        if domain:
+            metadata["domain"] = domain
         self.collection.upsert(
-            ids=[vector_id], documents=[original_value],
-            metadatas=[{"field_name": field_name, "corrected_value": corrected_value}],
+            ids=[vector_id],
+            documents=[original_value],
+            metadatas=[metadata],
         )
 
     def delete(self, vector_ids: list[str]) -> None:
@@ -61,21 +79,43 @@ class CorrectionStore:
     def everything(self) -> list[Neighbour]:
         """Every stored correction, at distance 0: the caller decides which ones apply."""
         reply = self.collection.get(include=["documents", "metadatas"])
-        return [Neighbour(vector_id, metadata["field_name"], document, metadata["corrected_value"], 0.0)
-                for vector_id, document, metadata in zip(reply["ids"], reply["documents"], reply["metadatas"])]
+        return [
+            Neighbour(
+                vector_id,
+                metadata["field_name"],
+                document,
+                metadata["corrected_value"],
+                0.0,
+                verified=metadata.get("verified") is True,
+                domain=metadata.get("domain"),
+            )
+            for vector_id, document, metadata in zip(reply["ids"], reply["documents"], reply["metadatas"])
+        ]
 
     def nearest(self, texts: list[str], per_text: int) -> list[Neighbour]:
         """For each text its `per_text` nearest corrections; a correction found by several texts keeps its best distance."""
         total = self.count()
         if not texts or total == 0:
             return []
-        reply = self.collection.query(query_texts=texts, n_results=min(per_text, total),
-                                      include=["documents", "metadatas", "distances"])
+        reply = self.collection.query(
+            query_texts=texts,
+            n_results=min(per_text, total),
+            where={"verified": True},
+            include=["documents", "metadatas", "distances"],
+        )
         best: dict[str, Neighbour] = {}
         for ids, documents, metadatas, distances in zip(reply["ids"], reply["documents"], reply["metadatas"],
                                                         reply["distances"]):
             for vector_id, document, metadata, distance in zip(ids, documents, metadatas, distances):
-                found = Neighbour(vector_id, metadata["field_name"], document, metadata["corrected_value"], distance)
+                found = Neighbour(
+                    vector_id,
+                    metadata["field_name"],
+                    document,
+                    metadata["corrected_value"],
+                    distance,
+                    verified=metadata.get("verified") is True,
+                    domain=metadata.get("domain"),
+                )
                 if vector_id not in best or distance < best[vector_id].distance:
                     best[vector_id] = found
         return sorted(best.values(), key=lambda n: n.distance)

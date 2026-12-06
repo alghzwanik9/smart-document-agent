@@ -13,11 +13,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
-from typing import Iterator, Literal
+import random
+import time
+from typing import Callable, Iterator, Literal, TypeVar
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, joinedload
 
 from core.schemas import (
@@ -31,6 +34,7 @@ from core.schemas import (
     IntakeEvaluationRequest,
     IntakeEvaluationResult,
     PersonOut,
+    SlaAlertOut,
     YahyaHierarchyOut,
 )
 from core.security import require_api_key
@@ -41,6 +45,7 @@ from database.models import (
     PersonRecord,
 )
 from services.intake_matcher import (
+    calculate_statutory_priority,
     evaluate_intake,
     generate_case_id,
     generate_event_id,
@@ -50,6 +55,27 @@ from services.intake_matcher import (
 )
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
+_T = TypeVar("_T")
+
+
+def _execute_with_retry(session: Session, fn: Callable[[bool], _T], max_attempts: int = 8) -> _T:
+    """Retry transactional Yahya writes on IntegrityError or SQLite lock contention."""
+    resync = False
+    for attempt in range(max_attempts):
+        try:
+            return fn(resync)
+        except IntegrityError as exc:
+            session.rollback()
+            resync = True
+            if attempt == max_attempts - 1:
+                raise HTTPException(status_code=409, detail="Concurrent conflict while generating ID") from exc
+            time.sleep(random.uniform(0.005, 0.025))
+        except OperationalError as exc:
+            session.rollback()
+            if attempt == max_attempts - 1:
+                raise HTTPException(status_code=503, detail="Database busy, please retry") from exc
+            time.sleep(random.uniform(0.005, 0.03))
+    raise HTTPException(status_code=500, detail="Unexpected retry exhaustion")
 
 
 def get_session(request: Request) -> Iterator[Session]:
@@ -75,74 +101,124 @@ def create_case_endpoint(
     session: Session = Depends(get_session),
 ) -> CaseRecord:
     """Register a new case under an existing or new person record, with initial EV-001 event."""
-    per_id = body.per_id
-    if per_id:
-        person = session.get(PersonRecord, per_id)
-        if person is None:
-            raise HTTPException(status_code=404, detail="Person record not found")
-    else:
-        # Check if person already exists by employee_number, national_id, or name
-        eval_res = evaluate_intake(
-            session,
-            IntakeEvaluationRequest(
-                employee_number=body.employee_number,
-                full_name=body.full_name or "موظف غير مسمى",
-                national_id=body.national_id,
-                subject=body.subject,
-                reference_number=body.reference_number,
-                monetary_amount=body.monetary_amount,
-                domain=body.domain,
-            ),
-        )
-        if eval_res.person is not None:
-            per_id = eval_res.person.per_id
+    def _op(resync: bool) -> CaseRecord:
+        per_id = body.per_id
+        if per_id:
+            person = session.get(PersonRecord, per_id)
+            if person is None:
+                raise HTTPException(status_code=404, detail="Person record not found")
         else:
-            # Create new person
-            per_id = generate_person_id(session)
-            nid_hash = (
-                hashlib.sha256(body.national_id.strip().encode("utf-8")).hexdigest()
-                if body.national_id and body.national_id.strip()
-                else None
+            # Check if person already exists by employee_number, national_id, or name
+            eval_res = evaluate_intake(
+                session,
+                IntakeEvaluationRequest(
+                    employee_number=body.employee_number,
+                    full_name=body.full_name or "موظف غير مسمى",
+                    national_id=body.national_id,
+                    subject=body.subject,
+                    reference_number=body.reference_number,
+                    monetary_amount=body.monetary_amount,
+                    domain=body.domain,
+                ),
             )
-            person = PersonRecord(
-                per_id=per_id,
-                employee_number=body.employee_number.strip() if body.employee_number else None,
-                full_name=(body.full_name or "موظف جديد").strip(),
-                national_id_hash=nid_hash,
+            if eval_res.person is not None:
+                per_id = eval_res.person.per_id
+            else:
+                # Create new person
+                per_id = generate_person_id(session, resync=resync)
+                nid_hash = (
+                    hashlib.sha256(body.national_id.strip().encode("utf-8")).hexdigest()
+                    if body.national_id and body.national_id.strip()
+                    else None
+                )
+                person = PersonRecord(
+                    per_id=per_id,
+                    employee_number=body.employee_number.strip() if body.employee_number else None,
+                    full_name=(body.full_name or "موظف جديد").strip(),
+                    national_id_hash=nid_hash,
+                )
+                session.add(person)
+                session.flush()
+
+        case_id = generate_case_id(session, domain=body.domain, resync=resync)
+        case = CaseRecord(
+            case_id=case_id,
+            per_id=per_id,
+            subject=body.subject.strip(),
+            domain=body.domain,
+            status="NEW",
+            priority=body.priority,
+            statutory_deadline=body.statutory_deadline,
+            reference_number=body.reference_number.strip() if body.reference_number else None,
+            monetary_amount=body.monetary_amount,
+            document_id=body.document_id,
+        )
+        session.add(case)
+        session.flush()
+
+        # Create initial EV-001 event
+        initial_desc = body.initial_event_description or "تسجيل وقيد المعاملة في نظام يحيى الذكي"
+        initial_event = CaseEvent(
+            case_id=case_id,
+            ev_id=generate_event_id(session, case_id, resync=resync),
+            event_type="INTAKE",
+            description=initial_desc,
+            new_value="NEW",
+            reason="قيد المعاملة الواردة",
+            actor=body.actor,
+            confidence=body.confidence,
+        )
+        session.add(initial_event)
+        session.commit()
+        session.refresh(case)
+        return case
+
+    return _execute_with_retry(session, _op)
+
+
+@router.get("/cases/sla-alerts", response_model=list[SlaAlertOut])
+def get_sla_alerts(
+    max_days: int = Query(2, ge=0, le=365),
+    session: Session = Depends(get_session),
+) -> list[SlaAlertOut]:
+    """Return non-closed cases whose statutory deadline yields P1 or <= max_days business days remaining."""
+    open_cases = session.scalars(
+        select(CaseRecord)
+        .options(joinedload(CaseRecord.person))
+        .where(
+            CaseRecord.status != "CLS",
+            CaseRecord.statutory_deadline.is_not(None),
+        )
+    ).all()
+
+    alerts: list[SlaAlertOut] = []
+    for case in open_cases:
+        computed_prio, days_remaining = calculate_statutory_priority(case.statutory_deadline)
+        if computed_prio == "P1" or (days_remaining is not None and days_remaining <= max_days):
+            alerts.append(
+                SlaAlertOut(
+                    case_id=case.case_id,
+                    per_id=case.per_id,
+                    person_name=case.person.full_name if case.person else None,
+                    subject=case.subject,
+                    domain=case.domain,
+                    status=case.status,
+                    priority=case.priority,
+                    computed_priority=computed_prio,
+                    business_days_remaining=days_remaining,
+                    statutory_deadline=case.statutory_deadline,
+                    reference_number=case.reference_number,
+                    created_at=case.created_at,
+                )
             )
-            session.add(person)
-            session.flush()
 
-    case_id = generate_case_id(session, domain=body.domain)
-    case = CaseRecord(
-        case_id=case_id,
-        per_id=per_id,
-        subject=body.subject.strip(),
-        domain=body.domain,
-        status="NEW",
-        priority=body.priority,
-        statutory_deadline=body.statutory_deadline,
-        reference_number=body.reference_number.strip() if body.reference_number else None,
-        monetary_amount=body.monetary_amount,
-        document_id=body.document_id,
+    alerts.sort(
+        key=lambda a: (
+            a.business_days_remaining if a.business_days_remaining is not None else 999999,
+            a.case_id,
+        )
     )
-    session.add(case)
-    session.flush()
-
-    # Create initial EV-001 event
-    initial_desc = body.initial_event_description or "تسجيل وقيد المعاملة في نظام يحيى الذكي"
-    initial_event = CaseEvent(
-        case_id=case_id,
-        ev_id="EV-001",
-        event_type="INTAKE",
-        description=initial_desc,
-        new_value="NEW",
-        reason="قيد المعاملة الواردة",
-    )
-    session.add(initial_event)
-    session.commit()
-    session.refresh(case)
-    return case
+    return alerts
 
 
 @router.get("/cases/{case_id}", response_model=CaseDetailOut)
@@ -173,24 +249,29 @@ def add_case_event(
     session: Session = Depends(get_session),
 ) -> CaseEvent:
     """Append a new sequential event (EV-xxx) to an existing case."""
-    case = session.get(CaseRecord, case_id)
-    if case is None:
-        raise HTTPException(status_code=404, detail="Case not found")
+    def _op(resync: bool) -> CaseEvent:
+        case = session.get(CaseRecord, case_id)
+        if case is None:
+            raise HTTPException(status_code=404, detail="Case not found")
 
-    ev_id = generate_event_id(session, case_id)
-    event = CaseEvent(
-        case_id=case_id,
-        ev_id=ev_id,
-        event_type=body.event_type,
-        description=body.description,
-        old_value=body.old_value,
-        new_value=body.new_value,
-        reason=body.reason,
-    )
-    session.add(event)
-    session.commit()
-    session.refresh(event)
-    return event
+        ev_id = generate_event_id(session, case_id, resync=resync)
+        event = CaseEvent(
+            case_id=case_id,
+            ev_id=ev_id,
+            event_type=body.event_type,
+            description=body.description,
+            old_value=body.old_value,
+            new_value=body.new_value,
+            reason=body.reason,
+            actor=body.actor,
+            confidence=body.confidence,
+        )
+        session.add(event)
+        session.commit()
+        session.refresh(event)
+        return event
+
+    return _execute_with_retry(session, _op)
 
 
 @router.post("/cases/{case_id}/relations", status_code=201, response_model=CaseRelationOut)
@@ -335,6 +416,8 @@ def sync_export(
                                     "old_value": e.old_value,
                                     "new_value": e.new_value,
                                     "reason": e.reason,
+                                    "actor": e.actor,
+                                    "confidence": e.confidence,
                                     "created_at": e.created_at.isoformat(),
                                 }
                                 for e in c.events

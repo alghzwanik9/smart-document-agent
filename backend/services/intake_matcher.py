@@ -9,11 +9,14 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import random
 import re
-from typing import Sequence
+import time
+from typing import Callable
 
 from rapidfuzz import fuzz
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from core.schemas import (
@@ -23,12 +26,14 @@ from core.schemas import (
     SimilarCaseSummary,
 )
 from database.models import (
+    IdCounter,
     PersonRecord,
     CaseRecord,
     CaseEvent,
     CASE_STATUSES,
     CASE_DOMAINS,
     RELATION_TYPES,
+    normalize_arabic,
 )
 
 
@@ -83,18 +88,107 @@ def calculate_statutory_priority(
         return "P3", business_days
 
 
-def generate_person_id(session: Session) -> str:
-    """Generate next sequential person ID: PER-0001, PER-0002..."""
+def _max_person_seq(session: Session) -> int:
     per_ids = session.scalars(select(PersonRecord.per_id)).all()
     max_seq = 0
     for pid in per_ids:
         m = re.match(r"^PER-(\d+)$", pid)
         if m:
             max_seq = max(max_seq, int(m.group(1)))
-    return f"PER-{max_seq + 1:04d}"
+    return max_seq
 
 
-def generate_case_id(session: Session, domain: str = "PAY", year: int | None = None) -> str:
+def _max_case_seq(session: Session, prefix: str) -> int:
+    case_ids = session.scalars(
+        select(CaseRecord.case_id).where(CaseRecord.case_id.like(f"{prefix}%"))
+    ).all()
+    max_seq = 0
+    pattern = re.compile(rf"^{re.escape(prefix)}(\d+)$")
+    for cid in case_ids:
+        m = pattern.match(cid)
+        if m:
+            max_seq = max(max_seq, int(m.group(1)))
+    return max_seq
+
+
+def _max_event_seq(session: Session, case_id: str) -> int:
+    ev_ids = session.scalars(
+        select(CaseEvent.ev_id).where(CaseEvent.case_id == case_id)
+    ).all()
+    max_seq = 0
+    for eid in ev_ids:
+        m = re.match(r"^EV-(\d+)$", eid)
+        if m:
+            max_seq = max(max_seq, int(m.group(1)))
+    return max_seq
+
+
+def _next_sequence(
+    session: Session,
+    scope: str,
+    existing_max_fn: Callable[[], int],
+    *,
+    resync: bool = False,
+) -> int:
+    """Atomically allocate the next sequence number for `scope` using `id_counters`."""
+    for _ in range(12):
+        can_rollback_on_lock = not session.new and not session.dirty and not session.deleted
+        try:
+            if resync:
+                base_val = existing_max_fn()
+                current = session.scalar(
+                    select(IdCounter.last_value).where(IdCounter.scope == scope)
+                )
+                target_val = max(base_val, int(current or 0)) + 1
+                if current is not None:
+                    updated = session.scalar(
+                        update(IdCounter)
+                        .where(IdCounter.scope == scope)
+                        .values(last_value=target_val)
+                        .returning(IdCounter.last_value)
+                    )
+                    if updated is not None:
+                        return int(updated)
+            else:
+                row_val = session.scalar(
+                    update(IdCounter)
+                    .where(IdCounter.scope == scope)
+                    .values(last_value=IdCounter.last_value + 1)
+                    .returning(IdCounter.last_value)
+                )
+                if row_val is not None:
+                    return int(row_val)
+                target_val = existing_max_fn() + 1
+
+            try:
+                with session.begin_nested():
+                    session.add(IdCounter(scope=scope, last_value=target_val))
+                    session.flush()
+                return target_val
+            except IntegrityError:
+                resync = False
+                continue
+        except OperationalError:
+            if not can_rollback_on_lock:
+                raise
+            session.rollback()
+            time.sleep(random.uniform(0.005, 0.025))
+    raise RuntimeError(f"Failed to allocate atomic sequence for scope {scope!r}")
+
+
+def generate_person_id(session: Session, *, resync: bool = False) -> str:
+    """Generate next sequential person ID: PER-0001, PER-0002..."""
+    seq = _next_sequence(session, "PER", lambda: _max_person_seq(session), resync=resync)
+    return f"PER-{seq:04d}"
+
+
+def generate_case_id(
+    session: Session,
+    domain: str = "PAY",
+    year: int | None = None,
+    *,
+    resync: bool = False,
+) -> str:
     """Generate next sequential case ID: <DOMAIN>-<YEAR>-<SEQ:04d> (e.g. PAY-2026-0001)."""
     if domain not in CASE_DOMAINS:
         domain = "PAY"
@@ -102,23 +196,41 @@ def generate_case_id(session: Session, domain: str = "PAY", year: int | None = N
         year = datetime.now(timezone.utc).year
 
     prefix = f"{domain}-{year}-"
-    case_ids = session.scalars(
-        select(CaseRecord.case_id).where(CaseRecord.case_id.like(f"{prefix}%"))
-    ).all()
-    max_seq = 0
-    for cid in case_ids:
-        m = re.match(rf"^{re.escape(prefix)}(\d+)$", cid)
-        if m:
-            max_seq = max(max_seq, int(m.group(1)))
-    return f"{prefix}{max_seq + 1:04d}"
+    scope = f"{domain}-{year}"
+    seq = _next_sequence(session, scope, lambda: _max_case_seq(session, prefix), resync=resync)
+    return f"{prefix}{seq:04d}"
 
 
-def generate_event_id(session: Session, case_id: str) -> str:
+def generate_event_id(session: Session, case_id: str, *, resync: bool = False) -> str:
     """Generate next sequential event ID for a case: EV-001, EV-002..."""
-    count = session.scalar(
-        select(func.count()).select_from(CaseEvent).where(CaseEvent.case_id == case_id)
-    ) or 0
-    return f"EV-{count + 1:03d}"
+    scope = f"EV:{case_id}"
+    seq = _next_sequence(session, scope, lambda: _max_event_seq(session, case_id), resync=resync)
+    return f"EV-{seq:03d}"
+
+
+_ARABIC_AMBIGUOUS_CHARS = frozenset("اأإآٱهةيى")
+
+
+def _arabic_like_pattern(token: str) -> str:
+    """Convert normalized token into a SQL LIKE-safe pattern tolerating unnormalized alef/teh-marbuta/alef-maksura."""
+    out: list[str] = []
+    for ch in token:
+        if ch in ("%", "_", "\\"):
+            continue
+        out.append("_" if ch in _ARABIC_AMBIGUOUS_CHARS else ch)
+    return "".join(out)
+
+
+def _name_search_tokens(norm_name: str) -> list[str]:
+    """Extract meaningful name tokens for SQL pre-filtering."""
+    raw = [t for t in re.split(r"[\s.,،؛:\-/]+", norm_name) if t]
+    long_tokens = [t for t in raw if len(t) >= 3]
+    if long_tokens:
+        return long_tokens
+    medium_tokens = [t for t in raw if len(t) >= 2]
+    if medium_tokens:
+        return medium_tokens
+    return [norm_name] if norm_name else []
 
 
 def evaluate_intake(session: Session, request: IntakeEvaluationRequest) -> IntakeEvaluationResult:
@@ -145,12 +257,36 @@ def evaluate_intake(session: Session, request: IntakeEvaluationRequest) -> Intak
             select(PersonRecord).where(PersonRecord.national_id_hash == req_nid_hash)
         )
 
-    if matched_person is None and request.full_name:
-        all_persons = session.scalars(select(PersonRecord)).all()
+    norm_req_name = normalize_arabic(request.full_name or "")
+    if matched_person is None and norm_req_name:
+        tokens = _name_search_tokens(norm_req_name)
+        sql_filters = []
+        for tok in tokens:
+            like_tok = _arabic_like_pattern(tok)
+            sql_filters.append(PersonRecord.normalized_name.like(f"%{tok}%"))
+            if like_tok:
+                sql_filters.append(PersonRecord.full_name.like(f"%{like_tok}%"))
+            if len(tok) >= 3:
+                prefix = tok[:3]
+                like_prefix = _arabic_like_pattern(prefix)
+                sql_filters.append(PersonRecord.normalized_name.like(f"{prefix}%"))
+                if like_prefix:
+                    sql_filters.append(PersonRecord.full_name.like(f"{like_prefix}%"))
+
+        candidates = (
+            session.scalars(select(PersonRecord).where(or_(*sql_filters))).all()
+            if sql_filters
+            else []
+        )
         best_score = 0.0
         best_candidate: PersonRecord | None = None
-        for p in all_persons:
-            score = fuzz.token_set_ratio(request.full_name, p.full_name)
+        for p in candidates:
+            if req_emp_no and p.employee_number and p.employee_number != req_emp_no:
+                continue
+            if req_nid_hash and p.national_id_hash and p.national_id_hash != req_nid_hash:
+                continue
+            cand_norm = p.normalized_name or normalize_arabic(p.full_name)
+            score = fuzz.token_set_ratio(norm_req_name, cand_norm)
             if score > best_score:
                 best_score = score
                 best_candidate = p
@@ -175,7 +311,10 @@ def evaluate_intake(session: Session, request: IntakeEvaluationRequest) -> Intak
                 matched_fields.append("reference_number")
 
             # Check subject similarity
-            subject_score = fuzz.token_set_ratio(request.subject, case.subject)
+            subject_score = fuzz.token_set_ratio(
+                normalize_arabic(request.subject),
+                normalize_arabic(case.subject),
+            )
             if subject_score >= 85.0:
                 matched_fields.append("subject")
 

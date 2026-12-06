@@ -20,12 +20,13 @@ HEADERS = {"X-API-Key": API_KEY}
 class FakeExtractor:
     """Stands in for the LLM: returns fixed drafts, or raises what it was given."""
 
-    def __init__(self, drafts=None, error: Exception | None = None):
+    def __init__(self, drafts=None, error: Exception | None = None, intake_draft=None):
         self.drafts = drafts if drafts is not None else [
             FieldDraft(record_index=0, field_name="employee_name", value="Ahmed Ali", confidence=0.9),
             FieldDraft(record_index=0, field_name="net_salary", value="5300", confidence=0.95),
         ]
         self.error = error
+        self.intake_draft = intake_draft
         self.texts: list[str] = []
         self.examples: list[list] = []      # what the learning agent offered for each call
 
@@ -35,6 +36,9 @@ class FakeExtractor:
         if self.error:
             raise self.error
         return self.drafts
+
+    def extract_intake_draft(self, text: str):
+        return self.intake_draft
 
 
 class TrigramEmbedding(EmbeddingFunction[Documents]):

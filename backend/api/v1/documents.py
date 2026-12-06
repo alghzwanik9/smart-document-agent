@@ -2,6 +2,7 @@
 (each correction is also recorded as a learning example), export with the corrections, delete."""
 from __future__ import annotations
 
+import json
 import logging
 import re
 import uuid
@@ -13,13 +14,15 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from core.schemas import (DocumentOut, DocumentPage, ExtractedFieldOut, FieldCorrection, UploadAccepted,
+from core.schemas import (DocumentIntakeDraftOut, DocumentOut, DocumentPage, ExtractedFieldOut, FieldCorrection,
+                          IntakeDraftExtraction, IntakeEvaluationRequest, IntakeEvaluationResult, UploadAccepted,
                           format_amount, parse_amount)
 from core.security import UploadRejected, require_api_key, safe_filename, validate_upload
-from database.models import CaseEvent, CaseRecord, Document, ExtractedField
+from database.models import CaseEvent, CaseRecord, Document, DocumentIntakeDraft, ExtractedField
 from document_processing import ProcessingError, parse_document
 from document_processing.exporter import ExportError, export_document
 from document_processing.llm_extractor import NUMERIC_FIELDS
+from services.intake_matcher import evaluate_intake, generate_event_id
 
 log = logging.getLogger("api.documents")
 
@@ -50,8 +53,61 @@ def _get_or_404(session: Session, document_id: int) -> Document:
 
 
 # ---------------------------------------------------------------------- background processing
-def process_document(state, document_id: int) -> None:
-    """Reads the stored file, extracts the fields and records the outcome. Never raises: a failure is a status."""
+def _build_payroll_intake_draft(document: Document, drafts) -> IntakeDraftExtraction:
+    first = {d.field_name: d.value for d in drafts if d.record_index == 0}
+    amount = parse_amount(first.get("net_salary")) if first.get("net_salary") else None
+    return IntakeDraftExtraction(
+        domain="PAY",
+        employee_number=first.get("employee_id"),
+        full_name=first.get("employee_name"),
+        subject=f"كشف رواتب: {document.filename}",
+        monetary_amount=amount,
+        confidence=min((d.confidence for d in drafts if d.confidence is not None), default=None),
+    )
+
+
+def _save_intake_draft(
+    session: Session,
+    document: Document,
+    intake_draft: IntakeDraftExtraction,
+    auto_intake: bool,
+) -> None:
+    evaluation_json: str | None = None
+    if auto_intake:
+        eval_req = IntakeEvaluationRequest(
+            employee_number=intake_draft.employee_number,
+            full_name=intake_draft.full_name or "غير محدد",
+            national_id=intake_draft.national_id,
+            subject=intake_draft.subject or document.filename,
+            reference_number=intake_draft.reference_number,
+            monetary_amount=intake_draft.monetary_amount,
+            statutory_deadline=intake_draft.statutory_deadline,
+            domain=intake_draft.domain,
+            document_id=document.id,
+        )
+        eval_result = evaluate_intake(session, eval_req)
+        evaluation_json = json.dumps(eval_result.model_dump(mode="json"), ensure_ascii=False)
+
+    session.add(
+        DocumentIntakeDraft(
+            document_id=document.id,
+            domain=intake_draft.domain,
+            employee_number=intake_draft.employee_number,
+            full_name=intake_draft.full_name,
+            national_id=intake_draft.national_id,
+            subject=intake_draft.subject,
+            reference_number=intake_draft.reference_number,
+            monetary_amount=intake_draft.monetary_amount,
+            statutory_deadline=intake_draft.statutory_deadline,
+            confidence=intake_draft.confidence,
+            auto_intake=auto_intake,
+            evaluation_json=evaluation_json,
+        )
+    )
+
+
+def process_document(state, document_id: int, auto_intake: bool = False) -> None:
+    """Reads the stored file, extracts the fields (or intake draft) and records the outcome. Never raises."""
     session = state.db.session()
     try:
         document = session.get(Document, document_id)
@@ -65,16 +121,31 @@ def process_document(state, document_id: int) -> None:
                 raise ProcessingError("The stored file is missing")
             parsed = parse_document(path, document.file_type, state.ocr_page)
             drafts = state.extractor.extract(parsed.text, state.learning.examples_for, state.layouts)
-            if not drafts:
-                raise ProcessingError("No payroll record was found in the document")
-            session.add_all(
-                ExtractedField(
-                    document_id=document.id, record_index=draft.record_index, field_name=draft.field_name,
-                    original_value=draft.value, confidence=draft.confidence,
-                    extraction_model_version=state.settings.llm_model or None,
+            if drafts:
+                session.add_all(
+                    ExtractedField(
+                        document_id=document.id, record_index=draft.record_index, field_name=draft.field_name,
+                        original_value=draft.value, confidence=draft.confidence,
+                        extraction_model_version=state.settings.llm_model or None,
+                    )
+                    for draft in drafts
                 )
-                for draft in drafts
-            )
+                if auto_intake:
+                    _save_intake_draft(session, document, _build_payroll_intake_draft(document, drafts), True)
+            else:
+                extract_intake_fn = getattr(state.extractor, "extract_intake_draft", None)
+                intake_draft = extract_intake_fn(parsed.text) if callable(extract_intake_fn) else None
+                has_data = intake_draft is not None and any([
+                    intake_draft.subject,
+                    intake_draft.full_name,
+                    intake_draft.reference_number,
+                    intake_draft.employee_number,
+                    intake_draft.national_id,
+                    intake_draft.monetary_amount is not None,
+                ])
+                if not has_data:
+                    raise ProcessingError("No payroll record was found in the document")
+                _save_intake_draft(session, document, intake_draft, auto_intake)
             document.status, document.error_message = "completed", None
         except ProcessingError as exc:
             session.rollback()
@@ -100,6 +171,7 @@ def _mark_failed(session: Session, document_id: int, message: str) -> None:
 # ---------------------------------------------------------------------- endpoints
 @router.post("/documents/upload", status_code=202, response_model=UploadAccepted)
 def upload_document(request: Request, background: BackgroundTasks, file: UploadFile,
+                    auto_intake: bool = Query(False),
                     session: Session = Depends(get_session)) -> UploadAccepted:
     settings = request.app.state.settings
     data = file.file.read(settings.max_upload_bytes + 1)
@@ -119,7 +191,7 @@ def upload_document(request: Request, background: BackgroundTasks, file: UploadF
     except Exception:
         stored.unlink(missing_ok=True)
         raise
-    background.add_task(process_document, request.app.state, document.id)
+    background.add_task(process_document, request.app.state, document.id, auto_intake)
     return UploadAccepted(document_id=document.id, status=document.status)
 
 
@@ -144,6 +216,34 @@ def get_extracted_fields(document_id: int, session: Session = Depends(get_sessio
     return _get_or_404(session, document_id).fields
 
 
+@router.get("/documents/{document_id}/intake-draft", response_model=DocumentIntakeDraftOut)
+def get_intake_draft(document_id: int, session: Session = Depends(get_session)) -> DocumentIntakeDraftOut:
+    document = _get_or_404(session, document_id)
+    draft = document.intake_draft
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Intake draft not found")
+    evaluation = (
+        IntakeEvaluationResult.model_validate_json(draft.evaluation_json)
+        if draft.evaluation_json
+        else None
+    )
+    return DocumentIntakeDraftOut(
+        document_id=draft.document_id,
+        domain=draft.domain,
+        employee_number=draft.employee_number,
+        full_name=draft.full_name,
+        national_id=draft.national_id,
+        subject=draft.subject,
+        reference_number=draft.reference_number,
+        monetary_amount=draft.monetary_amount,
+        statutory_deadline=draft.statutory_deadline,
+        confidence=draft.confidence,
+        auto_intake=draft.auto_intake,
+        evaluation=evaluation,
+        created_at=draft.created_at,
+    )
+
+
 @router.put("/documents/{document_id}/fields/{field_id}", response_model=ExtractedFieldOut)
 def correct_field(document_id: int, field_id: int, body: FieldCorrection, request: Request,
                   session: Session = Depends(get_session)) -> ExtractedField:
@@ -166,15 +266,14 @@ def correct_field(document_id: int, field_id: int, body: FieldCorrection, reques
         learning.forget_field(session, field.id)
     else:
         field.corrected_value, field.is_corrected = value, True
-        learning.record(session, field)
+        doc = field.document
+        doc_domain = doc.intake_draft.domain if doc and doc.intake_draft else "PAY"
+        learning.record(session, field, verified=True, domain=doc_domain)
 
     # Rule 7 Append-Only Audit Trail: link to CaseRecord if document is associated with any case
     linked_cases = session.scalars(select(CaseRecord).where(CaseRecord.document_id == document_id)).all()
     for case in linked_cases:
-        event_count = session.scalar(
-            select(func.count()).select_from(CaseEvent).where(CaseEvent.case_id == case.case_id)
-        ) or 0
-        ev_id = f"EV-{event_count + 1:03d}"
+        ev_id = generate_event_id(session, case.case_id)
         session.add(CaseEvent(
             case_id=case.case_id,
             ev_id=ev_id,
@@ -183,6 +282,7 @@ def correct_field(document_id: int, field_id: int, body: FieldCorrection, reques
             old_value=str(old_val) if old_val is not None else None,
             new_value=str(value) if value is not None else None,
             reason=body.reason or "Document field correction",
+            actor="human",
         ))
 
     session.commit()

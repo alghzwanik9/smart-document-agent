@@ -187,3 +187,174 @@ def test_records_of_one_document_keep_their_record_index(settings):
         document_id = upload(client, "a.csv", samples.csv_bytes()).json()["document_id"]
         stored = client.get(f"/documents/{document_id}/extracted_fields", headers=HEADERS).json()
         assert [(f["record_index"], f["original_value"]) for f in stored] == [(0, "Emp 0"), (1, "Emp 1"), (2, "Emp 2")]
+
+
+# ---------------------------------------------------------------------- Phase 2: non-tabular intake draft bridge
+def _non_tabular_docx_bytes(text: str) -> bytes:
+    import io
+    import docx
+
+    doc = docx.Document()
+    for line in text.splitlines():
+        doc.add_paragraph(line)
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def test_non_tabular_leg_document_completes_with_intake_draft_and_auto_intake(settings):
+    import json
+    import httpx
+    from fastapi.testclient import TestClient
+    from sqlalchemy import func, select
+    from database.models import CaseRecord, PersonRecord
+    from document_processing.llm_extractor import LLMExtractor
+    from main import create_app
+
+    replies = [
+        # 1st call from extract() -> no payroll records
+        httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"records": []})}}]}),
+        # 2nd call from extract_intake_draft() -> LEG intake draft
+        httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "domain": "LEG",
+                                    "employee_number": "EMP-8811",
+                                    "full_name": "فهد بن عبد الله العتيبي",
+                                    "subject": "تظلم إداري من قرار حسم بدل الانتقال",
+                                    "reference_number": "LEG-1447-302",
+                                    "monetary_amount": 4200,
+                                    "statutory_deadline": "2026-12-10",
+                                    "confidence": 0.93,
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        ),
+    ]
+
+    def _transport(request: httpx.Request) -> httpx.Response:
+        return replies.pop(0)
+
+    real_extractor = LLMExtractor(
+        settings,
+        client=httpx.Client(transport=httpx.MockTransport(_transport)),
+    )
+    letter = _non_tabular_docx_bytes(
+        "سعادة عميد الموارد البشرية بجامعة الطائف\n"
+        "الموضوع: تظلم إداري من قرار حسم بدل الانتقال\n"
+        "المرجع: LEG-1447-302\n"
+        "الموظف: فهد بن عبد الله العتيبي (EMP-8811)\n"
+        "المبلغ المطالب به: 4200 ريال\n"
+    )
+
+    with TestClient(create_app(settings, extractor=real_extractor, ocr_page=lambda png: "")) as client:
+        # Pre-seed an existing person & similar case to verify auto_intake evaluates without committing
+        with client.app.state.db.session() as session:
+            session.add(PersonRecord(per_id="PER-0500", employee_number="EMP-8811", full_name="فهد بن عبد الله العتيبي"))
+            session.add(
+                CaseRecord(
+                    case_id="LEG-2026-0500",
+                    per_id="PER-0500",
+                    subject="تظلم إداري من قرار حسم بدل الانتقال",
+                    domain="LEG",
+                    status="ANL",
+                    reference_number="LEG-1447-302",
+                    monetary_amount=4200.0,
+                )
+            )
+            session.commit()
+
+        # Auth enforced on intake-draft
+        assert client.get("/documents/1/intake-draft").status_code == 401
+
+        accepted = client.post(
+            "/documents/upload",
+            params={"auto_intake": True},
+            files={"file": ("legal_memo.docx", letter)},
+            headers=HEADERS,
+        )
+        assert accepted.status_code == 202
+        doc_id = accepted.json()["document_id"]
+
+        doc = client.get(f"/documents/{doc_id}", headers=HEADERS).json()
+        assert doc["status"] == "completed"
+        assert doc["error_message"] is None
+
+        draft_resp = client.get(f"/api/v1/documents/{doc_id}/intake-draft", headers=HEADERS)
+        assert draft_resp.status_code == 200
+        draft = draft_resp.json()
+        assert draft["domain"] == "LEG"
+        assert draft["employee_number"] == "EMP-8811"
+        assert draft["reference_number"] == "LEG-1447-302"
+        assert draft["monetary_amount"] == 4200.0
+        assert draft["auto_intake"] is True
+        assert draft["evaluation"] is not None
+        assert draft["evaluation"]["decision"] == "SIMILAR_FOUND"
+        assert draft["evaluation"]["similar_cases"][0]["case_id"] == "LEG-2026-0500"
+
+        # Verify auto_intake did NOT commit a new case or person
+        with client.app.state.db.session() as session:
+            assert session.scalar(select(func.count()).select_from(CaseRecord)) == 1
+            assert session.scalar(select(func.count()).select_from(PersonRecord)) == 1
+
+
+def test_cor_document_without_auto_intake_completes_and_leaves_evaluation_none(settings):
+    from fastapi.testclient import TestClient
+    from core.schemas import IntakeDraftExtraction
+    from main import create_app
+
+    cor_draft = IntakeDraftExtraction(
+        domain="COR",
+        full_name="مشاعل عبد الله الحارثي",
+        subject="خطاب إحالة معاملة ترقية إدارية",
+        reference_number="COR-2026-77",
+        confidence=0.88,
+    )
+    letter = _non_tabular_docx_bytes("خطاب إحالة معاملة ترقية إدارية للموظفة مشاعل عبد الله الحارثي")
+
+    with TestClient(create_app(settings, extractor=FakeExtractor(drafts=[], intake_draft=cor_draft))) as client:
+        accepted = upload(client, "cor_letter.docx", letter)
+        assert accepted.status_code == 202
+        doc_id = accepted.json()["document_id"]
+
+        doc = client.get(f"/documents/{doc_id}", headers=HEADERS).json()
+        assert doc["status"] == "completed"
+
+        draft = client.get(f"/documents/{doc_id}/intake-draft", headers=HEADERS).json()
+        assert draft["domain"] == "COR"
+        assert draft["subject"] == "خطاب إحالة معاملة ترقية إدارية"
+        assert draft["auto_intake"] is False
+        assert draft["evaluation"] is None
+
+
+def test_payroll_auto_intake_draft_uses_minimum_confidence_across_records(settings):
+    from fastapi.testclient import TestClient
+    from main import create_app
+
+    drafts = [
+        FieldDraft(record_index=0, field_name="employee_name", value="Ahmed Ali", confidence=0.95),
+        FieldDraft(record_index=0, field_name="net_salary", value="5300", confidence=0.95),
+        FieldDraft(record_index=1, field_name="employee_name", value="Omar Zaid", confidence=0.90),
+        FieldDraft(record_index=1, field_name="net_salary", value="4800", confidence=0.50),
+    ]
+    with TestClient(create_app(settings, extractor=FakeExtractor(drafts=drafts))) as client:
+        accepted = client.post(
+            "/documents/upload",
+            params={"auto_intake": True},
+            files={"file": ("payroll.csv", samples.csv_bytes())},
+            headers=HEADERS,
+        )
+        assert accepted.status_code == 202
+        doc_id = accepted.json()["document_id"]
+
+        draft = client.get(f"/documents/{doc_id}/intake-draft", headers=HEADERS).json()
+        assert draft["domain"] == "PAY"
+        assert draft["confidence"] == pytest.approx(0.50)

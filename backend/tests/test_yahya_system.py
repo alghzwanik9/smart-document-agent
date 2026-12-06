@@ -9,6 +9,7 @@ Tests verify:
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import pytest
@@ -308,6 +309,7 @@ def test_yahya_api_security_enforcement(client):
         ("POST", "/yahya/intake/evaluate", {}),
         ("POST", "/yahya/cases", {}),
         ("GET", "/yahya/cases/PAY-2026-0001", None),
+        ("GET", "/yahya/cases/sla-alerts", None),
         ("GET", "/yahya/search?q=test", None),
         ("GET", "/yahya/sync-export", None),
     ]
@@ -416,3 +418,293 @@ def test_yahya_search_hierarchy_and_sync_export_api(client):
     md_content = sync_md_resp.text
     assert "# سجل نظام يحيى الذكي للإدارة" in md_content
     assert case_id in md_content
+
+
+# ---------------------------------------------------------------------- 6. Stage 1 Hardening Tests
+def test_arabic_normalization_and_sql_prefilter_matching(client):
+    """Arabic normalization (alef, teh marbuta, alef maksura, tashkeel) and SQL pre-filtering match accurately."""
+    from services.intake_matcher import evaluate_intake, normalize_arabic
+
+    assert normalize_arabic("أَحْمَدُ إِبْرَاهِيمَ آل سَعُود") == "احمد ابراهيم ال سعود"
+    assert normalize_arabic("فَاطِمَةُ عَلِيّ مُوسَى") == "فاطمه علي موسي"
+
+    app = client.app
+    with app.state.db.session() as session:
+        p1 = PersonRecord(
+            per_id="PER-0101",
+            employee_number="EMP-6101",
+            full_name="د. أَحْمَدُ بْنُ إِبْرَاهِيمَ الغَامِدِي",
+        )
+        p2 = PersonRecord(
+            per_id="PER-0102",
+            employee_number="EMP-6102",
+            full_name="سارة بنت موسى العتيبي",
+        )
+        session.add_all([p1, p2])
+        session.add(
+            CaseRecord(
+                case_id="PAY-2026-0101",
+                per_id="PER-0101",
+                subject="صرف مكافأة الإشراف الأكاديمي",
+                domain="PAY",
+                status="ANL",
+            )
+        )
+        session.commit()
+
+        # Match p1 without employee_number or national_id, using un-diacritized/normalized spelling
+        res1 = evaluate_intake(
+            session,
+            IntakeEvaluationRequest(
+                full_name="د. احمد بن ابراهيم الغامدي",
+                subject="صرف مكافاه الاشراف الاكاديمي",
+                domain="PAY",
+            ),
+        )
+        assert res1.decision == "SIMILAR_FOUND"
+        assert res1.person is not None
+        assert res1.person.per_id == "PER-0101"
+
+        # Match p2 with ة -> ه and ى -> ي
+        res2 = evaluate_intake(
+            session,
+            IntakeEvaluationRequest(
+                full_name="ساره بنت موسي العتيبي",
+                subject="طلب بدل سكن جديد",
+                domain="PAY",
+            ),
+        )
+        assert res2.decision == "SAME_PERSON_NEW_TOPIC"
+        assert res2.person is not None
+        assert res2.person.per_id == "PER-0102"
+
+        # Unrelated name returns NO_MATCH
+        res3 = evaluate_intake(
+            session,
+            IntakeEvaluationRequest(
+                full_name="خالد بن وليد القحطاني",
+                subject="موضوع مختلف كلياً",
+                domain="PAY",
+            ),
+        )
+        assert res3.decision == "NO_MATCH"
+        assert res3.person is None
+
+
+def test_case_event_actor_and_confidence_fields(client):
+    """CaseEvent persists and exposes actor ('human'/'agent') and optional confidence."""
+    # Create case as agent with confidence
+    create_resp = client.post(
+        "/yahya/cases",
+        json={
+            "employee_number": "EMP-7711",
+            "full_name": "عبد الرحمن بن سعد الحربي",
+            "subject": "مراجعة تسوية مستحقات التقاعد",
+            "domain": "PAY",
+            "actor": "agent",
+            "confidence": 0.92,
+        },
+        headers=HEADERS,
+    )
+    assert create_resp.status_code == 201
+    case_id = create_resp.json()["case_id"]
+
+    # Add human event (default actor, no confidence) and agent event (with confidence)
+    ev2_resp = client.post(
+        f"/yahya/cases/{case_id}/events",
+        json={
+            "event_type": "REVIEW",
+            "description": "مراجعة بشرية أولية للملف",
+        },
+        headers=HEADERS,
+    )
+    assert ev2_resp.status_code == 201
+    ev2 = ev2_resp.json()
+    assert ev2["ev_id"] == "EV-002"
+    assert ev2["actor"] == "human"
+    assert ev2["confidence"] is None
+
+    ev3_resp = client.post(
+        f"/yahya/cases/{case_id}/events",
+        json={
+            "event_type": "ANALYSIS",
+            "description": "تحليل آلي لمطابقة المسير",
+            "actor": "agent",
+            "confidence": 0.87,
+        },
+        headers=HEADERS,
+    )
+    assert ev3_resp.status_code == 201
+    ev3 = ev3_resp.json()
+    assert ev3["ev_id"] == "EV-003"
+    assert ev3["actor"] == "agent"
+    assert ev3["confidence"] == pytest.approx(0.87)
+
+    # Invalid actor rejected
+    bad_resp = client.post(
+        f"/yahya/cases/{case_id}/events",
+        json={
+            "event_type": "COMMENT",
+            "description": "اختبار قيمة غير صالحة",
+            "actor": "robot",
+        },
+        headers=HEADERS,
+    )
+    assert bad_resp.status_code == 422
+
+    # Case detail includes actor and confidence on all events
+    detail = client.get(f"/yahya/cases/{case_id}", headers=HEADERS).json()
+    assert detail["events"][0]["actor"] == "agent"
+    assert detail["events"][0]["confidence"] == pytest.approx(0.92)
+    assert detail["events"][1]["actor"] == "human"
+    assert detail["events"][2]["actor"] == "agent"
+
+
+def test_concurrent_id_generation_and_case_creation(client):
+    """Parallel case and event requests produce unique sequential IDs without IntegrityError."""
+    names = [
+        "طارق بن سالم الشهراني",
+        "خالد بن وليد القحطاني",
+        "عبدالله بن فهد السبيعي",
+        "محمد بن ناصر الدوسري",
+        "فيصل بن تركي العتيبي",
+        "سلطان بن ماجد الحربي",
+        "بندر بن راشد الزهراني",
+        "ياسر بن علي الغامدي",
+        "نايف بن حمدان الشمري",
+        "عمر بن عبدالعزيز المطيري",
+    ]
+
+    # Concurrent case creations
+    def _create_case(i: int):
+        return client.post(
+            "/yahya/cases",
+            json={
+                "employee_number": f"EMP-CONC-{i}",
+                "full_name": names[i],
+                "subject": f"معاملة متزامنة خاصة بملف {names[i]}",
+                "domain": "PAY",
+            },
+            headers=HEADERS,
+        )
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        responses = list(pool.map(_create_case, range(10)))
+
+    assert all(r.status_code == 201 for r in responses)
+    case_ids = [r.json()["case_id"] for r in responses]
+    per_ids = [r.json()["per_id"] for r in responses]
+    assert len(set(case_ids)) == 10
+    assert len(set(per_ids)) == 10
+
+    # Concurrent event additions on a single case
+    target_case = case_ids[0]
+
+    def _add_event(i: int):
+        return client.post(
+            f"/yahya/cases/{target_case}/events",
+            json={
+                "event_type": "NOTE",
+                "description": f"حدث متزامن {i}",
+                "actor": "agent",
+                "confidence": 0.9,
+            },
+            headers=HEADERS,
+        )
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        ev_responses = list(pool.map(_add_event, range(8)))
+
+    assert all(r.status_code == 201 for r in ev_responses)
+    ev_ids = [r.json()["ev_id"] for r in ev_responses]
+    assert len(set(ev_ids)) == 8
+
+
+def test_sla_alerts_endpoint(client):
+    """GET /yahya/cases/sla-alerts returns open P1 cases or cases within max_days, excluding CLS."""
+    now = datetime.now(timezone.utc)
+    app = client.app
+    with app.state.db.session() as session:
+        person = PersonRecord(per_id="PER-0900", employee_number="EMP-9000", full_name="سالم بن فهد السبيعي")
+        session.add(person)
+        # 1. Urgent open case (due in 1 calendar day -> <= 1 business day, P1)
+        session.add(
+            CaseRecord(
+                case_id="PAY-2026-0901",
+                per_id="PER-0900",
+                subject="معاملة عاجلة جداً",
+                domain="PAY",
+                status="ANL",
+                priority="P1",
+                statutory_deadline=now + timedelta(days=1),
+            )
+        )
+        # 2. P1 open case (4 business days away, > max_days=2, still P1)
+        session.add(
+            CaseRecord(
+                case_id="PAY-2026-0902",
+                per_id="PER-0900",
+                subject="معاملة أولوية قصوى P1",
+                domain="PAY",
+                status="NEW",
+                priority="P1",
+                statutory_deadline=now + timedelta(days=5),
+            )
+        )
+        # 3. Medium-term open case (12 calendar days away -> ~8-9 business days, P2)
+        session.add(
+            CaseRecord(
+                case_id="PAY-2026-0903",
+                per_id="PER-0900",
+                subject="معاملة متوسطة المهلة",
+                domain="PAY",
+                status="WAI",
+                priority="P2",
+                statutory_deadline=now + timedelta(days=12),
+            )
+        )
+        # 4. Closed urgent case (status=CLS -> must be excluded)
+        session.add(
+            CaseRecord(
+                case_id="PAY-2026-0904",
+                per_id="PER-0900",
+                subject="معاملة مغلقة عاجلة",
+                domain="PAY",
+                status="CLS",
+                priority="P1",
+                statutory_deadline=now + timedelta(days=1),
+            )
+        )
+        # 5. Open case without statutory_deadline -> excluded
+        session.add(
+            CaseRecord(
+                case_id="PAY-2026-0905",
+                per_id="PER-0900",
+                subject="معاملة بدون موعد نظامي",
+                domain="PAY",
+                status="NEW",
+                priority="P2",
+                statutory_deadline=None,
+            )
+        )
+        session.commit()
+
+    # Default max_days=2: includes P1 cases (0901, 0902), excludes P2 (0903), CLS (0904), None (0905)
+    resp = client.get("/yahya/cases/sla-alerts?max_days=2", headers=HEADERS)
+    assert resp.status_code == 200
+    items = resp.json()
+    ids = [item["case_id"] for item in items]
+    assert "PAY-2026-0901" in ids
+    assert "PAY-2026-0902" in ids
+    assert "PAY-2026-0903" not in ids
+    assert "PAY-2026-0904" not in ids
+    assert "PAY-2026-0905" not in ids
+    # Sorted by business_days_remaining ascending
+    assert items[0]["case_id"] == "PAY-2026-0901"
+
+    # Also verify /api/v1/yahya/cases/sla-alerts works and max_days=10 includes 0903
+    resp_wide = client.get("/api/v1/yahya/cases/sla-alerts?max_days=10", headers=HEADERS)
+    assert resp_wide.status_code == 200
+    wide_ids = [item["case_id"] for item in resp_wide.json()]
+    assert "PAY-2026-0903" in wide_ids
+    assert "PAY-2026-0904" not in wide_ids

@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Text
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Text, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
 STATUSES = ("pending", "processing", "completed", "failed")
 
@@ -32,6 +33,9 @@ class Document(Base):
     fields: Mapped[list["ExtractedField"]] = relationship(
         back_populates="document", cascade="all, delete-orphan", passive_deletes=True,
         order_by="ExtractedField.record_index, ExtractedField.id",
+    )
+    intake_draft: Mapped["DocumentIntakeDraft | None"] = relationship(
+        back_populates="document", cascade="all, delete-orphan", passive_deletes=True, uselist=False,
     )
 
 
@@ -68,6 +72,7 @@ class FeedbackLoop(Base):
     field_name: Mapped[str] = mapped_column(Text, nullable=False, index=True)
     original_value: Mapped[str | None] = mapped_column(Text)
     corrected_value: Mapped[str] = mapped_column(Text, nullable=False)
+    verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     correction_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
     vector_id: Mapped[str | None] = mapped_column(Text)
 
@@ -84,10 +89,63 @@ class LayoutMapping(Base):
     use_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
+class DocumentIntakeDraft(Base):
+    """Structured intake metadata extracted from a non-tabular (or auto-intake) document."""
+
+    __tablename__ = "document_intake_drafts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
+    )
+    domain: Mapped[str] = mapped_column(Text, nullable=False, default="COR")
+    employee_number: Mapped[str | None] = mapped_column(Text, nullable=True)
+    full_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    national_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    subject: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reference_number: Mapped[str | None] = mapped_column(Text, nullable=True)
+    monetary_amount: Mapped[float | None] = mapped_column(nullable=True)
+    statutory_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    confidence: Mapped[float | None] = mapped_column(nullable=True)
+    auto_intake: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    evaluation_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
+
+    document: Mapped[Document] = relationship(back_populates="intake_draft")
+
+
 # ---------------------------------------------------------------------- Yahya Intelligent Office System Models
 CASE_STATUSES = {"NEW", "ANL", "WAI", "RDY", "CLS", "HLD"}
 CASE_DOMAINS = {"PAY", "LEG", "AUD", "COR"}
 RELATION_TYPES = {"REL-PARENT", "REL-MERGED", "REL-RELATED", "REL-PRECEDENT", "REL-SAME-PERSON"}
+
+_ARABIC_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
+_ARABIC_NORMALIZE_MAP = str.maketrans({
+    "أ": "ا",
+    "إ": "ا",
+    "آ": "ا",
+    "ٱ": "ا",
+    "ة": "ه",
+    "ى": "ي",
+})
+
+
+def normalize_arabic(text: str) -> str:
+    """Deterministically normalize Arabic text: strip diacritics/tatweel and unify alef, teh marbuta, alef maksura."""
+    if not text:
+        return ""
+    cleaned = _ARABIC_DIACRITICS_RE.sub("", text)
+    cleaned = cleaned.translate(_ARABIC_NORMALIZE_MAP)
+    return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+
+class IdCounter(Base):
+    """Atomic sequence counter per scope (e.g., 'PER', 'PAY-2026', 'EV:PAY-2026-0001')."""
+
+    __tablename__ = "id_counters"
+
+    scope: Mapped[str] = mapped_column(Text, primary_key=True)
+    last_value: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class PersonRecord(Base):
@@ -96,10 +154,16 @@ class PersonRecord(Base):
     per_id: Mapped[str] = mapped_column(Text, primary_key=True)
     employee_number: Mapped[str | None] = mapped_column(Text, index=True, nullable=True)
     full_name: Mapped[str] = mapped_column(Text, index=True, nullable=False)
+    normalized_name: Mapped[str | None] = mapped_column(Text, index=True, nullable=True)
     national_id_hash: Mapped[str | None] = mapped_column(Text, index=True, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
 
     cases: Mapped[list["CaseRecord"]] = relationship(back_populates="person", cascade="all, delete-orphan")
+
+    @validates("full_name")
+    def _sync_normalized_name(self, _key: str, value: str) -> str:
+        self.normalized_name = normalize_arabic(value)
+        return value
 
 
 class CaseRecord(Base):
@@ -137,6 +201,9 @@ class CaseRecord(Base):
 
 class CaseEvent(Base):
     __tablename__ = "case_events"
+    __table_args__ = (
+        UniqueConstraint("case_id", "ev_id", name="uq_case_event_case_ev"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     case_id: Mapped[str] = mapped_column(
@@ -148,6 +215,8 @@ class CaseEvent(Base):
     old_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     new_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    actor: Mapped[str] = mapped_column(Text, nullable=False, default="human")
+    confidence: Mapped[float | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
 
     case: Mapped[CaseRecord] = relationship(back_populates="events")

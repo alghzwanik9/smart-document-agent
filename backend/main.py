@@ -35,9 +35,11 @@ def create_app(settings: Settings | None = None, extractor=None, ocr_page=None, 
     app.state.ocr_page = ocr_page or make_ocr(settings.ocr_languages)
     app.state.learning = learning or LearningAgent(CorrectionStore(settings.chroma_dir), settings)
     app.include_router(documents.router)
+    app.include_router(documents.router, prefix="/api/v1", include_in_schema=False)
     app.include_router(feedback.router)
     app.include_router(analytics.router)
     app.include_router(yahya_system.router, prefix="/yahya")
+    app.include_router(yahya_system.router, prefix="/api/v1/yahya", include_in_schema=False)
 
     @app.get("/health")
     def health() -> dict:
