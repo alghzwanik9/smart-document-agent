@@ -1,4 +1,12 @@
 services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama_models:/root/.ollama
+    networks:
+      - yahya_internal
+
   backend:
     build:
       context: .
@@ -6,10 +14,16 @@ services:
     env_file: .env
     environment:
       STORAGE_DIR: /data
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434/v1}
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5:14b}
+    depends_on:
+      - ollama
     volumes:
       - storage:/data          # the original files and the SQLite database
     ports:
       - "8000:8000"
+    networks:
+      - yahya_internal
 
   frontend:
     build:
@@ -22,6 +36,39 @@ services:
       - backend
     ports:
       - "8501:8501"
+    networks:
+      - yahya_internal
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      N8N_HOST: localhost
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      GENERIC_TIMEZONE: Asia/Riyadh
+      TZ: Asia/Riyadh
+      YAHYA_BACKEND_URL: http://backend:8000
+      OLLAMA_BASE_URL: http://ollama:11434
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+    depends_on:
+      - backend
+      - ollama
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/home/node/workflows:ro
+      - ./n8n/inbox:/data/inbox
+    ports:
+      - "127.0.0.1:5678:5678"
+    networks:
+      - yahya_internal
+
+networks:
+  yahya_internal:
+    driver: bridge
 
 volumes:
   storage:
+  ollama_models:
+  n8n_data:

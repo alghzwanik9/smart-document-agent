@@ -1,0 +1,471 @@
+{
+  "name": "Yahya Auto Intake & Policy Gate",
+  "nodes": [
+    {
+      "parameters": {
+        "triggerOn": "folder",
+        "path": "/data/inbox",
+        "events": ["add"],
+        "options": {}
+      },
+      "id": "watch-local-inbox",
+      "name": "Watch Local Inbox",
+      "type": "n8n-nodes-base.localFileTrigger",
+      "typeVersion": 1,
+      "position": [180, 300]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "={{ $json.path }}",
+        "options": {}
+      },
+      "id": "read-inbox-file",
+      "name": "Read File Binary",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [400, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.YAHYA_BACKEND_URL || 'http://backend:8000') + '/api/v1/documents/upload?auto_intake=true' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "upload-document",
+      "name": "Upload Document (auto_intake=true)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [640, 300]
+    },
+    {
+      "parameters": {
+        "amount": 3,
+        "unit": "seconds"
+      },
+      "id": "wait-processing",
+      "name": "Wait Processing",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [860, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ ($env.YAHYA_BACKEND_URL || 'http://backend:8000') + '/api/v1/documents/' + ($json.document_id || $json.id) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.API_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "poll-status",
+      "name": "Poll Document Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-completed",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "completed",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "is-completed",
+      "name": "Is Completed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1300, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-failed",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "failed",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "is-failed",
+      "name": "Is Failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1300, 500]
+    },
+    {
+      "parameters": {
+        "jsCode": "let attempt = 1;\ntry {\n  const runs = $('Track Poll Attempt').all();\n  if (runs && runs.length > 0) {\n    attempt = Number(runs[runs.length - 1].json.attempt || 0) + 1;\n  }\n} catch (e) {\n  attempt = 1;\n}\nreturn [{ json: { ...$json, document_id: $json.id, attempt, timed_out: attempt >= 20 } }];"
+      },
+      "id": "track-poll-attempt",
+      "name": "Track Poll Attempt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1080, 660]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "max-poll-attempts",
+              "leftValue": "={{ $json.timed_out === true || Number($json.attempt || 0) >= 20 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "max-poll-attempts-reached",
+      "name": "Max Poll Attempts Reached?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [860, 660]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ ($env.YAHYA_BACKEND_URL || 'http://backend:8000') + '/api/v1/documents/' + $json.id + '/intake-draft' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.API_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fetch-intake-draft",
+      "name": "Fetch Intake Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1540, 220]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "decision-no-match",
+              "leftValue": "={{ $json.evaluation?.decision }}",
+              "rightValue": "NO_MATCH",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "confidence-threshold",
+              "leftValue": "={{ Number($json.confidence || 0) }}",
+              "rightValue": 0.95,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            },
+            {
+              "id": "allowed-domain",
+              "leftValue": "={{ ['PAY', 'COR'].includes($json.domain) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            },
+            {
+              "id": "not-p1-priority",
+              "leftValue": "={{ $json.evaluation?.suggested_priority !== 'P1' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "policy-gate",
+      "name": "Policy Gate (NO_MATCH & >= 0.95 & PAY|COR & !P1)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1780, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.YAHYA_BACKEND_URL || 'http://backend:8000') + '/api/v1/yahya/cases' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"employee_number\": $json.employee_number,\n  \"full_name\": $json.full_name || \"موظف غير مسمى\",\n  \"national_id\": $json.national_id,\n  \"subject\": $json.subject || (\"معاملة مستند #\" + $json.document_id),\n  \"domain\": $json.domain,\n  \"priority\": $json.evaluation?.suggested_priority || \"P2\",\n  \"statutory_deadline\": $json.statutory_deadline,\n  \"reference_number\": $json.reference_number,\n  \"monetary_amount\": $json.monetary_amount,\n  \"document_id\": $json.document_id,\n  \"initial_event_description\": \"قيد آلي عبر بوابة السياسات (n8n)\",\n  \"actor\": \"agent\",\n  \"confidence\": $json.confidence\n} }}",
+        "options": {}
+      },
+      "id": "auto-commit-case",
+      "name": "Auto-Commit Case (actor=agent)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2040, 120]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "review-status",
+              "name": "review_status",
+              "value": "HOLD_FOR_HUMAN_REVIEW",
+              "type": "string"
+            },
+            {
+              "id": "review-reason",
+              "name": "review_reason",
+              "value": "={{ $json.timed_out ? ('Polling timed out after ' + $json.attempt + ' attempts') : ($json.status === 'failed' ? ($json.error_message || 'Document extraction failed') : ('Policy gate held: decision=' + ($json.evaluation?.decision || 'UNKNOWN') + ', priority=' + ($json.evaluation?.suggested_priority || 'N/A') + ', domain=' + ($json.domain || 'N/A') + ', confidence=' + ($json.confidence ?? 'null'))) }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "hold-human-review",
+      "name": "Hold for Human Review",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2040, 380]
+    }
+  ],
+  "connections": {
+    "Watch Local Inbox": {
+      "main": [
+        [
+          {
+            "node": "Read File Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read File Binary": {
+      "main": [
+        [
+          {
+            "node": "Upload Document (auto_intake=true)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Document (auto_intake=true)": {
+      "main": [
+        [
+          {
+            "node": "Wait Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Processing": {
+      "main": [
+        [
+          {
+            "node": "Poll Document Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poll Document Status": {
+      "main": [
+        [
+          {
+            "node": "Is Completed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Completed?": {
+      "main": [
+        [
+          {
+            "node": "Fetch Intake Draft",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Is Failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Failed?": {
+      "main": [
+        [
+          {
+            "node": "Hold for Human Review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Track Poll Attempt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Track Poll Attempt": {
+      "main": [
+        [
+          {
+            "node": "Max Poll Attempts Reached?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Max Poll Attempts Reached?": {
+      "main": [
+        [
+          {
+            "node": "Hold for Human Review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Intake Draft": {
+      "main": [
+        [
+          {
+            "node": "Policy Gate (NO_MATCH & >= 0.95 & PAY|COR & !P1)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Policy Gate (NO_MATCH & >= 0.95 & PAY|COR & !P1)": {
+      "main": [
+        [
+          {
+            "node": "Auto-Commit Case (actor=agent)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Hold for Human Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Riyadh"
+  },
+  "tags": ["yahya", "auto-intake", "local-only"]
+}

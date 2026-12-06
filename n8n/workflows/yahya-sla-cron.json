@@ -1,0 +1,137 @@
+{
+  "name": "Yahya Statutory SLA Morning Alert (Sun-Thu)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 0-4"
+            }
+          ]
+        }
+      },
+      "id": "sla-morning-cron",
+      "name": "Morning Schedule (Sun-Thu 08:00)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ ($env.YAHYA_BACKEND_URL || 'http://backend:8000') + '/api/v1/yahya/cases/sla-alerts?max_days=2' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.API_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fetch-sla-alerts",
+      "name": "Fetch P1 SLA Alerts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-alerts",
+              "leftValue": "={{ $input.all().filter(i => i.json && i.json.case_id).length > 0 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check-has-alerts",
+      "name": "Has Urgent Cases?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const alerts = $input.all().map(i => i.json).filter(a => a && a.case_id);\nconst p1Alerts = alerts.filter(a => a.computed_priority === 'P1');\nconst lines = alerts.map(a => `- [${a.computed_priority}] ${a.case_id} | ${a.subject} | المتبقي: ${a.business_days_remaining} يوم عمل`);\nreturn [{\n  json: {\n    alert_title: 'تنبيه المهل النظامية الصباحي — منظومة يحيى (P1)',\n    generated_at: new Date().toISOString(),\n    total_alerts: alerts.length,\n    p1_count: p1Alerts.length,\n    summary_text: lines.join('\\n'),\n    cases: alerts\n  }\n}];"
+      },
+      "id": "format-p1-digest",
+      "name": "Format P1 Alert Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [980, 200]
+    },
+    {
+      "parameters": {},
+      "id": "no-urgent-alerts",
+      "name": "No Urgent Alerts",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [980, 420]
+    }
+  ],
+  "connections": {
+    "Morning Schedule (Sun-Thu 08:00)": {
+      "main": [
+        [
+          {
+            "node": "Fetch P1 SLA Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch P1 SLA Alerts": {
+      "main": [
+        [
+          {
+            "node": "Has Urgent Cases?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Urgent Cases?": {
+      "main": [
+        [
+          {
+            "node": "Format P1 Alert Digest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Urgent Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Riyadh"
+  },
+  "tags": ["yahya", "sla", "p1-alerts"]
+}
