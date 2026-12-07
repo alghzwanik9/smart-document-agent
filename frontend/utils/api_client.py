@@ -139,6 +139,11 @@ class ApiClient:
     def add_case_event(self, case_id: str, payload: dict) -> dict:
         return self._request("POST", f"/yahya/cases/{case_id}/events", json=payload).json()
 
+    def close_case(self, case_id: str, reason: str) -> dict:
+        """A person closes a case: the backend sets CLS, appends the STATUS_CHANGE event stamped with the policy version in
+        force, and indexes the case as a precedent. Returns the closed case."""
+        return self._request("POST", f"/yahya/cases/{case_id}/close", json={"reason": reason, "actor": "human"}).json()
+
     def generate_draft(self, payload: DraftRequest) -> DraftResponse:
         """A review brief and a draft reply for a person to read. Nothing is written to the registry."""
         return self._request("POST", "/api/v1/drafts/generate", json=payload, timeout=DRAFT_TIMEOUT_SECONDS).json()

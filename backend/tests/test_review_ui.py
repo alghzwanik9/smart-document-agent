@@ -213,6 +213,58 @@ def test_the_manual_commit_form_stays_for_a_green_document(ui):
     assert [b for b in page.button if "Commit Case" in b.label]
 
 
+# ---------------------------------------------------------------------- closing a case from the hierarchy search
+def searched(open_page, text) -> AppTest:
+    page = open_page()
+    page.text_input[-1].set_value(text).run()
+    assert not page.exception, page.exception
+    return page
+
+
+def test_an_open_case_found_by_search_can_be_closed_with_a_reason(ui):
+    client, open_page = ui
+    case_id = new_case(client, "صرف بدل سكن متأخر")
+    page = searched(open_page, "بدل سكن")
+    page.text_input(key=f"close-reason-{case_id}").set_value("صُرف بأثر رجعي").run()
+    press(page, f"close-{case_id}")
+
+    with client.app.state.db.session() as session:
+        case = session.get(CaseRecord, case_id)
+        assert (case.status, case.close_reason) == ("CLS", "صُرف بأثر رجعي")
+    event = events_of(client, case_id)[-1]
+    assert (event.ev_id, event.event_type, event.actor, event.old_value, event.new_value, event.policy_version) ==         ("EV-002", "STATUS_CHANGE", "human", "NEW", "CLS", POLICY_VERSION)
+    assert f"أُغلقت المعاملة {case_id} وسُجِّل الحدث EV-002" in texts(page)
+    assert client.app.state.precedents.count() == 1                       # indexed as a precedent at once
+
+
+def test_the_status_changes_in_the_page_at_once_and_the_close_form_goes(ui):
+    client, open_page = ui
+    case_id = new_case(client, "صرف بدل سكن متأخر")
+    page = searched(open_page, "بدل سكن")
+    assert any(case_id in e.label and "جديدة" in e.label for e in page.expander)
+    page.text_input(key=f"close-reason-{case_id}").set_value("تم").run()
+    press(page, f"close-{case_id}")
+    assert any(case_id in e.label and "مغلقة" in e.label for e in page.expander)
+    assert not [b for b in page.button if b.key == f"close-{case_id}"]    # no reopen, and no second close
+
+
+def test_closing_needs_a_reason_and_writes_nothing_without_one(ui):
+    client, open_page = ui
+    case_id = new_case(client, "صرف بدل سكن متأخر")
+    page = searched(open_page, "بدل سكن")
+    press(page, f"close-{case_id}")
+    assert "اكتب سبب الإغلاق" in texts(page)
+    assert len(events_of(client, case_id)) == 1
+
+
+def test_a_case_that_is_already_closed_shows_no_close_form(ui):
+    client, open_page = ui
+    case_id = new_case(client, "صرف بدل سكن متأخر")
+    client.post(f"/yahya/cases/{case_id}/close", json={"reason": "تم"}, headers=HEADERS)
+    page = searched(open_page, "بدل سكن")
+    assert not [b for b in page.button if b.key == f"close-{case_id}"]
+
+
 # ---------------------------------------------------------------------- P1 SLA alerts
 def p1_case(client, subject="صرف مستحقات متأخرة") -> str:
     return new_case(client, subject, "PAY", deadline="2000-01-03T00:00:00Z")      # long past: P1

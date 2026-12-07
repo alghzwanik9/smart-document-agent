@@ -57,6 +57,30 @@ def _render_intake_review(client: ApiClient, res: dict, payload: dict, priority:
     return True
 
 
+def _render_close_case(client: ApiClient, case: dict) -> None:
+    """Close an open case with a reason. The page then reruns, so the search below shows the new status at once."""
+    if case["status"] == "CLS":
+        return
+    case_id = case["case_id"]
+    st.divider()
+    reason = st.text_input(strings.CLOSE_REASON_LABEL, key=f"close-reason-{case_id}",
+                           placeholder=strings.CLOSE_REASON_PLACEHOLDER)
+    st.caption(strings.CLOSE_NOTE)
+    if not st.button(strings.CLOSE_BUTTON, key=f"close-{case_id}"):
+        return
+    if not reason.strip():
+        st.warning(strings.CLOSE_REASON_REQUIRED)
+        return
+    try:
+        closed = client.close_case(case_id, reason.strip())
+    except (Unreachable, ApiError) as err:
+        st.error(strings.CLOSE_FAILED.format(reason=err))
+        return
+    events = client.get_case(case_id).get("events") or [{}]
+    st.session_state["_close_notice"] = strings.CLOSE_DONE.format(case_id=closed["case_id"], ev_id=events[-1].get("ev_id", "-"))
+    st.rerun()
+
+
 def _render_sla_alerts(client: ApiClient) -> None:
     st.subheader(strings.SLA_TITLE)
     st.caption(strings.SLA_CAPTION)
@@ -310,6 +334,8 @@ def render_yahya_view(client: ApiClient) -> None:
         st.subheader("البحث الهرمي في ملفات الموظفين والمعاملات")
         st.caption("استعلام شامل عبر الاسم، الرقم الوظيفي، رقم المعاملة، أو رقم المرجع مع عرض التدرج الهرمي (PER ➔ CASE ➔ EV).")
 
+        if notice := st.session_state.pop("_close_notice", None):
+            st.success(notice)
         search_q = st.text_input("نص البحث", placeholder="أدخل اسم الموظف، الرقم الوظيفي، رقم المعاملة، أو رقم المرجع...")
         if search_q.strip():
             try:
@@ -360,6 +386,7 @@ def render_yahya_view(client: ApiClient) -> None:
                                             for e in events
                                         ]
                                         st.dataframe(ev_data, hide_index=True, width="stretch")
+                                    _render_close_case(client, c)
             except (Unreachable, ApiError) as err:
                 st.error(f"خطأ أثناء البحث: {err}")
 

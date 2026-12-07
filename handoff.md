@@ -16,7 +16,7 @@ Key objectives:
 
 ## 2) Current State
 - **Branch / commit**: `main`. Steps 1-5 are committed locally in four commits (`02953cd` infra, `6c04ba2` backend policy/OCR, `22eaa12` learning/drafts, `cbcc2a9` review UI) on top of `9ce4153`; Step 6 (below) and the docs are committed after them. **Nothing was pushed.** `samples/` (four payroll sample files, csv/docx/pdf/xlsx, for manual tests) is git-ignored. The live Streamlit Cloud site does not have Steps 1-6.
-- **Tests**: `cd backend && python -m pytest` gives **510 passed** (baseline was 276 before Step 1). Streamlit and Node are used by some tests (AppTest, n8n code nodes); Docker and n8n are NOT installed on the dev machine, so the compose networks and the n8n workflow import were never run.
+- **Tests**: `cd backend && python -m pytest` gives **514 passed** (baseline was 276 before Step 1). Streamlit and Node are used by some tests (AppTest, n8n code nodes); Docker and n8n are NOT installed on the dev machine, so the compose networks and the n8n workflow import were never run.
 - **Live site**: `https://smart-document-agent-k9.streamlit.app` (Streamlit Community Cloud, auto-redeploys on push). **Not yet re-checked after the push**; the last screenshots from the live site still showed the old name because the rename had not been pushed yet. If the old name persists after ~10 minutes: Manage app -> Reboot.
 - **Verified locally** (Playwright against `streamlit run streamlit_app.py`): title and sidebar read "نظام YMG" / "نظام YMG للإدارة"; collapsed sidebar no longer overlaps the page; the `>>` toggle reopens it; the governance page loads at `/YMG`.
 - **Secrets**: Streamlit Cloud has `API_KEY` and `TABLE_EXTRACTION = "1"` set (deterministic mode). The key value is deliberately not recorded here. For local runs set `API_KEY` yourself (see `.env.example`).
@@ -97,7 +97,7 @@ Resolved on 2026-12-07 (see Step 6): payroll confidence vs gate (gate now 0.90),
 
 1. **Not pushed, not deployed**: decide when to push; the live Streamlit Cloud app cannot reach the air-gapped stack anyway.
 2. **Tesseract, the local LLM/VLM, Docker and n8n were never run for real** (not installed locally). OCR thresholds, the 0.90 gate and the VLM review rule are untested on real scans and need calibration with real documents.
-3. **Close endpoint has no UI and no reopen path**: add a "close case" action in the case view, and decide whether a closed case may be reopened (it would then leave the precedent index on the next sync).
+3. **No reopen path**: the hierarchy-search tab now has a "close case" form (reason + button, `actor="human"`), but a closed case cannot be reopened. Decide whether it may be (it would then leave the precedent index on the next sync).
 4. **Human-review queue** is only the n8n execution output; no queue store or local notifier exists.
 5. **Precedent distance threshold** (`DRAFT_MAX_DISTANCE=0.75`) was a guess; a payroll sheet matched a housing-allowance case in the live check. Calibrate with real cases.
 6. **Backfill must be run once** on any existing Chroma store (command in Step 6).
