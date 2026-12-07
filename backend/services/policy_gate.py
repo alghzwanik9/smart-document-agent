@@ -10,9 +10,10 @@ from typing import Sequence
 
 from core.schemas import IntakeEvaluationResult, PolicyDecision
 
-POLICY_VERSION = "1.0.0"
+POLICY_VERSION = "1.1.0"
 
-CONFIDENCE_MIN = 0.95
+CONFIDENCE_MIN = 0.90          # extraction confidence: a value written in the document scores 0.9 (GROUNDED_CONFIDENCE)
+OCR_CONFIDENCE_MIN = 0.95      # scans are held to a stricter bar than the fields read from them
 AMOUNT_LIMIT = 50000.0
 AUTO_DOMAINS = ("PAY", "COR")
 REVIEW_DOMAINS = ("LEG", "AUD")
@@ -20,8 +21,8 @@ REVIEW_DOMAINS = ("LEG", "AUD")
 
 def needs_ocr_review(ocr_confidence: float | None) -> bool:
     """A document read from scans is reviewed unless OCR was sure (>= 0.95). No OCR confidence (a digital file, or a
-    page re-read by the vision model) means the question does not arise."""
-    return ocr_confidence is not None and ocr_confidence < CONFIDENCE_MIN
+    page re-read by the vision model: that one is `vlm_reread`) means the question does not arise."""
+    return ocr_confidence is not None and ocr_confidence < OCR_CONFIDENCE_MIN
 
 
 def evaluate_policy_gate(
@@ -31,6 +32,7 @@ def evaluate_policy_gate(
     domain: str,
     monetary_amount: float | None,
     ocr_confidence: float | None = None,
+    vlm_reread: bool = False,
 ) -> PolicyDecision:
     reasons: list[str] = []
     if evaluation.decision != "NO_MATCH":
@@ -50,6 +52,9 @@ def evaluate_policy_gate(
     ocr_doubt = needs_ocr_review(ocr_confidence)
     if ocr_doubt:       # whatever the fields say: a scan the OCR was unsure of never registers itself
         reasons.append("ocr:below_threshold")
+    if vlm_reread:      # nor does a page the vision model re-read, until that reader is calibrated on real documents
+        reasons.append("ocr:vlm_reread")
+        ocr_doubt = True
 
     if not reasons:
         return PolicyDecision(path="auto_register", policy_version=POLICY_VERSION, reasons=[],

@@ -56,6 +56,11 @@ class ParsedDocument:
         measured = [p.measured_confidence for p in self.scanned_pages if p.measured_confidence is not None]
         return min(measured) if measured else None
 
+    @property
+    def vlm_reread(self) -> bool:
+        """Whether the vision model re-read any page: its text has no score, so it is reviewed instead."""
+        return any(p.source == "vlm" for p in self.scanned_pages)
+
 
 def parse_document(path: Path, file_type: str, ocr_page: OcrPage | None = None) -> ParsedDocument:
     # Imported here so the heavy libraries load only when a document of that type arrives.

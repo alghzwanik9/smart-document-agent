@@ -5,6 +5,7 @@ Provides:
 - POST /yahya/cases (case registration with initial EV-001)
 - GET /yahya/cases/{case_id} (case details with events and relations)
 - POST /yahya/cases/{case_id}/events (append-only event addition)
+- POST /yahya/cases/{case_id}/close (status -> CLS with a STATUS_CHANGE event; the case then enters the closed_cases RAG)
 - POST /yahya/cases/{case_id}/relations (case relationships)
 - GET /yahya/search (hierarchical tree search PER -> CASE -> EV)
 - GET /yahya/sync-export (append-only sync summary in JSON or Markdown)
@@ -25,6 +26,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from core.schemas import (
     CaseCreateRequest,
+    CaseCloseRequest,
     CaseDetailOut,
     CaseEventCreateRequest,
     CaseEventOut,
@@ -44,6 +46,7 @@ from database.models import (
     CaseRelation,
     PersonRecord,
 )
+from services.precedents import sync_closed_cases
 from services.intake_matcher import (
     calculate_statutory_priority,
     evaluate_intake,
@@ -146,7 +149,7 @@ def create_case_endpoint(
             per_id=per_id,
             subject=body.subject.strip(),
             domain=body.domain,
-            status="NEW",
+            status=body.status,
             priority=body.priority,
             statutory_deadline=body.statutory_deadline,
             reference_number=body.reference_number.strip() if body.reference_number else None,
@@ -162,7 +165,7 @@ def create_case_endpoint(
             session, case_id,
             event_type="INTAKE",
             description=initial_desc,
-            new_value="NEW",
+            new_value=body.status,
             reason="قيد المعاملة الواردة",
             actor=body.actor,
             confidence=body.confidence,
@@ -274,6 +277,45 @@ def add_case_event(
         return event
 
     return _execute_with_retry(session, _op)
+
+
+@router.post("/cases/{case_id}/close", response_model=CaseOut)
+def close_case(
+    case_id: str,
+    body: CaseCloseRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> CaseRecord:
+    """Close a case (status CLS): stores the reason, appends a stamped STATUS_CHANGE event, then indexes the case as a
+    precedent. A failure of the precedent index never undoes the close (the next draft re-syncs it)."""
+    def _op(resync: bool) -> CaseRecord:
+        case = session.get(CaseRecord, case_id)
+        if case is None:
+            raise HTTPException(status_code=404, detail="Case not found")
+        if case.status == "CLS":
+            raise HTTPException(status_code=409, detail="Case is already closed")
+
+        previous = case.status
+        case.status = "CLS"
+        case.close_reason = body.reason.strip()
+        session.add(new_case_event(
+            session, case_id,
+            event_type="STATUS_CHANGE",
+            description=f"إغلاق المعاملة: {case.close_reason}",
+            old_value=previous,
+            new_value="CLS",
+            reason=case.close_reason,
+            actor=body.actor,
+            document_id=body.document_id if body.document_id is not None else case.document_id,
+            resync=resync,
+        ))
+        session.commit()
+        session.refresh(case)
+        return case
+
+    case = _execute_with_retry(session, _op)
+    sync_closed_cases(session, request.app.state.precedents)
+    return case
 
 
 @router.post("/cases/{case_id}/relations", status_code=201, response_model=CaseRelationOut)

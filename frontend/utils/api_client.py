@@ -147,13 +147,16 @@ class ApiClient:
                       case_id: str | None = None, intake: dict | None = None, document_id: int | None = None) -> dict:
         """A person's approval, written to the registry as a human act stamped with the policy version.
 
-        `open_new_case` registers `intake` as a new case (its EV-001 is the record). The other two append one event to
+        `open_new_case` registers `intake` as a new case (its EV-001 is the record). A correction request with no `case_id`
+        does the same, but the case is opened in WAI (waiting for the correction). Anything else appends one event to
         `case_id`. Returns the new case or the new event."""
         stamp = {"actor": "human", "policy_version": policy_version}
-        if action == "open_new_case":
+        opens_case = action == "open_new_case" or (action == "request_correction" and not case_id)
+        if opens_case:
             if not intake:
-                raise ValueError("open_new_case needs the intake to register")
-            return self.create_case({**intake, **stamp, "document_id": document_id,
+                raise ValueError(f"{action} needs the intake to register")
+            status = "WAI" if action == "request_correction" else "NEW"
+            return self.create_case({**intake, **stamp, "document_id": document_id, "status": status,
                                      "initial_event_description": description})
         if action not in REVIEW_EVENT_TYPES:
             raise ValueError(f"unknown action: {action}")

@@ -130,10 +130,14 @@ def _render_approval(client: ApiClient, *, key: str, draft: dict, result_key: st
         offered.append(("open_new_case", strings.APPROVE_NEW, intake is not None, ""))
     else:
         offered.append(("link_existing", strings.APPROVE_LINK, link_with is not None, strings.APPROVE_NO_PRECEDENT))
-    offered.append(("request_correction", strings.APPROVE_CORRECTION, record_on is not None, strings.APPROVE_NO_TARGET_CORRECTION))
+    # With no case to record on, a correction request opens one in WAI from the intake.
+    opens_waiting_case = record_on is None and intake is not None
+    offered.append(("request_correction", strings.APPROVE_CORRECTION, record_on is not None or opens_waiting_case,
+                    strings.APPROVE_NO_TARGET_CORRECTION))
 
     descriptions = {"link_existing": strings.EVENT_DESC_LINK, "open_new_case": strings.EVENT_DESC_NEW,
-                    "request_correction": strings.EVENT_DESC_CORRECTION}
+                    "request_correction": strings.EVENT_DESC_CORRECTION_NEW if opens_waiting_case
+                    else strings.EVENT_DESC_CORRECTION}
     columns = st.columns(len(offered))
     for column, (action, label, possible, why_not) in zip(columns, offered):
         with column:
@@ -152,6 +156,7 @@ def _render_approval(client: ApiClient, *, key: str, draft: dict, result_key: st
             st.error(strings.APPROVE_FAILED.format(reason=err))
             return
         st.session_state[result_key] = (
-            strings.APPROVE_SAVED_CASE.format(case_id=saved["case_id"], per_id=saved["per_id"]) if action == "open_new_case"
+            strings.APPROVE_SAVED_WAITING.format(case_id=saved["case_id"], per_id=saved["per_id"]) if action == "request_correction" and "per_id" in saved
+            else strings.APPROVE_SAVED_CASE.format(case_id=saved["case_id"], per_id=saved["per_id"]) if action == "open_new_case"
             else strings.APPROVE_SAVED_EVENT.format(ev_id=saved["ev_id"], case_id=saved["case_id"]))
         st.rerun()

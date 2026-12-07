@@ -22,13 +22,13 @@ def evaluation(decision="NO_MATCH", priority="P2") -> IntakeEvaluationResult:
     return IntakeEvaluationResult(decision=decision, suggested_priority=priority, reason="test")
 
 
-def gate(decision="NO_MATCH", priority="P2", confidence=0.95, warnings=(), domain="PAY", amount=1000.0):
-    return evaluate_policy_gate(evaluation(decision, priority), confidence, list(warnings), domain, amount)
+def gate(decision="NO_MATCH", priority="P2", confidence=0.95, warnings=(), domain="PAY", amount=1000.0, **extra):
+    return evaluate_policy_gate(evaluation(decision, priority), confidence, list(warnings), domain, amount, **extra)
 
 
-def test_the_version_of_the_policy_is_1_0_0():
-    assert POLICY_VERSION == "1.0.0"
-    assert gate().policy_version == "1.0.0"
+def test_the_version_of_the_policy_is_1_1_0():
+    assert POLICY_VERSION == "1.1.0"
+    assert gate().policy_version == "1.1.0"
 
 
 @pytest.mark.parametrize("domain", ["PAY", "COR"])
@@ -37,6 +37,17 @@ def test_a_clean_new_intake_in_an_automatic_domain_is_registered_by_itself(domai
     assert decision.path == "auto_register"
     assert decision.recommended_action == "auto_commit"
     assert decision.reasons == []
+
+
+@pytest.mark.parametrize("confidence", [0.90, 0.92, 1.0])
+def test_a_confidence_of_point_ninety_or_more_stays_on_the_green_path(confidence):
+    assert gate(confidence=confidence).path == "auto_register"
+
+
+def test_a_page_re_read_by_the_vision_model_is_reviewed_whatever_the_confidence():
+    decision = gate(confidence=0.99, vlm_reread=True)
+    assert decision.path == "human_review" and decision.reasons == ["ocr:vlm_reread"]
+    assert decision.recommended_action == "request_correction"
 
 
 @pytest.mark.parametrize("amount", [0.0, 49999.99, 50000.0, None])
@@ -53,7 +64,7 @@ def test_an_amount_up_to_the_limit_stays_on_the_green_path(amount):
     ({"decision": "SAME_PERSON_NEW_TOPIC"}, "decision:SAME_PERSON_NEW_TOPIC"),
     ({"warnings": ["w"]}, "payroll_warnings:1"),
     ({"warnings": ["w", "x"]}, "payroll_warnings:2"),
-    ({"confidence": 0.949}, "confidence:below_threshold"),
+    ({"confidence": 0.899}, "confidence:below_threshold"),
     ({"confidence": None}, "confidence:below_threshold"),
     ({"domain": "XYZ"}, "domain:unsupported:XYZ"),
 ])
@@ -83,6 +94,7 @@ def test_every_failing_condition_is_listed_in_a_stable_order():
     ({"amount": 90000.0}, "open_new_case"),
     ({"warnings": ["w"]}, "request_correction"),
     ({"confidence": 0.5}, "request_correction"),
+    ({"vlm_reread": True}, "request_correction"),
     ({"decision": "SIMILAR_FOUND", "warnings": ["w"]}, "request_correction"),   # doubtful data comes first
 ])
 def test_the_recommended_action_follows_the_reason(overrides, action):
@@ -156,8 +168,15 @@ def _payroll_drafts(confidence=0.97, second_id="E002"):
 def test_a_clean_confident_payroll_sheet_is_decided_green(settings):
     with TestClient(create_app(settings, extractor=FakeExtractor(drafts=_payroll_drafts()))) as client:
         policy = _policy(client, _auto_upload(client))
-    assert policy["path"] == "auto_register" and policy["policy_version"] == "1.0.0"
+    assert policy["path"] == "auto_register" and policy["policy_version"] == "1.1.0"
     assert policy["recommended_action"] == "auto_commit" and policy["reasons"] == []
+
+
+def test_a_payroll_sheet_of_grounded_values_at_point_nine_is_green(settings):
+    """Names and ids read from the sheet score 0.9 (GROUNDED_CONFIDENCE): that is enough since policy 1.1.0."""
+    with TestClient(create_app(settings, extractor=FakeExtractor(drafts=_payroll_drafts(confidence=0.9)))) as client:
+        policy = _policy(client, _auto_upload(client))
+    assert policy["path"] == "auto_register" and policy["reasons"] == []
 
 
 def test_a_payroll_sheet_with_a_low_confidence_value_goes_to_a_person(settings):
@@ -210,7 +229,7 @@ def test_the_first_event_of_a_case_carries_actor_document_and_policy_version(cli
     document_id = upload(client, "a.csv", samples.csv_bytes()).json()["document_id"]
     event = _events(client, _case(client, document_id))[0]
     assert (event["ev_id"], event["actor"]) == ("EV-001", "agent")
-    assert event["policy_version"] == "1.0.0" and event["document_id"] == document_id
+    assert event["policy_version"] == "1.1.0" and event["document_id"] == document_id
 
 
 def test_an_added_event_is_stamped_with_the_current_policy_and_the_case_document(client):
@@ -221,8 +240,8 @@ def test_an_added_event_is_stamped_with_the_current_policy_and_the_case_document
     assert added.status_code == 201
     body = added.json()
     assert body["ev_id"] == "EV-002" and body["actor"] == "human"
-    assert body["policy_version"] == "1.0.0" and body["document_id"] == document_id
-    assert _events(client, case_id)[1]["policy_version"] == "1.0.0"        # persisted, not only echoed
+    assert body["policy_version"] == "1.1.0" and body["document_id"] == document_id
+    assert _events(client, case_id)[1]["policy_version"] == "1.1.0"        # persisted, not only echoed
 
 
 def test_an_event_can_name_its_own_policy_version_and_document(client):
@@ -237,7 +256,7 @@ def test_an_event_can_name_its_own_policy_version_and_document(client):
 
 def test_an_event_of_a_case_without_a_document_has_no_document(client):
     event = _events(client, _case(client))[0]
-    assert event["document_id"] is None and event["policy_version"] == "1.0.0"
+    assert event["document_id"] is None and event["policy_version"] == "1.1.0"
 
 
 def test_correcting_a_field_of_a_linked_document_logs_a_stamped_human_event(client):
@@ -249,7 +268,7 @@ def test_correcting_a_field_of_a_linked_document_logs_a_stamped_human_event(clie
     update = [e for e in _events(client, case_id) if e["event_type"] == "FIELD_UPDATE"]
     assert len(update) == 1
     assert update[0]["actor"] == "human" and update[0]["document_id"] == document_id
-    assert update[0]["policy_version"] == "1.0.0"
+    assert update[0]["policy_version"] == "1.1.0"
 
 
 def test_the_sync_export_carries_the_stamps(client):
@@ -257,7 +276,7 @@ def test_the_sync_export_carries_the_stamps(client):
     _case(client, document_id)
     exported = client.get("/yahya/sync-export", headers=HEADERS).json()
     event = exported["persons"][0]["cases"][0]["events"][0]
-    assert event["policy_version"] == "1.0.0" and event["document_id"] == document_id
+    assert event["policy_version"] == "1.1.0" and event["document_id"] == document_id
 
 
 # ---------------------------------------------------------------------- upgrading an existing database

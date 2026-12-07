@@ -173,15 +173,44 @@ def test_requesting_a_correction_is_an_event_on_the_chosen_case(ui):
         ("REVIEW_CORRECTION", "human", POLICY_VERSION, "request_correction")
 
 
-def test_without_an_existing_case_a_link_or_a_correction_cannot_be_approved(ui):
+def test_without_an_existing_case_a_link_cannot_be_approved(ui):
     client, open_page = ui
     document_id = upload_letter(client)
     page = evaluated(open_page)
     press(page, f"review-doc-{document_id}:generate")
     assert page.button(key=f"review-doc-{document_id}:approve:link_existing").disabled
-    assert page.button(key=f"review-doc-{document_id}:approve:request_correction").disabled
+    assert not page.button(key=f"review-doc-{document_id}:approve:request_correction").disabled
     assert not page.button(key=f"review-doc-{document_id}:approve:open_new_case").disabled
     assert "لا توجد معاملة قائمة" in texts(page) and registry(client)["events"] == []
+
+
+def test_without_an_existing_case_a_correction_request_opens_a_waiting_case(ui):
+    client, open_page = ui
+    document_id = upload_letter(client)
+    page = evaluated(open_page)
+    press(page, f"review-doc-{document_id}:generate")
+    press(page, f"review-doc-{document_id}:approve:request_correction")
+    cases = registry(client)["cases"]
+    assert len(cases) == 1 and cases[0][1] == "WAI"
+    event = events_of(client, cases[0][0])[0]
+    assert (event.ev_id, event.event_type, event.actor, event.new_value, event.policy_version, event.document_id) == \
+        ("EV-001", "INTAKE", "human", "WAI", POLICY_VERSION, document_id)
+    assert "بانتظار الإفادة" in texts(page)
+
+
+def test_the_manual_commit_form_is_hidden_while_the_review_panel_shows(ui):
+    client, open_page = ui
+    upload_letter(client)
+    page = evaluated(open_page)
+    assert "مراجعة بشرية مطلوبة" in [s.value for s in page.subheader]
+    assert not [b for b in page.button if "Commit Case" in b.label]
+
+
+def test_the_manual_commit_form_stays_for_a_green_document(ui):
+    client, open_page = ui
+    upload_letter(client, domain="COR", subject="إفادة بتسلّم مستند")
+    page = evaluated(open_page)
+    assert [b for b in page.button if "Commit Case" in b.label]
 
 
 # ---------------------------------------------------------------------- P1 SLA alerts

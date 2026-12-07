@@ -35,15 +35,16 @@ def _case_body(res: dict, payload: dict, priority: str) -> dict:
     }
 
 
-def _render_intake_review(client: ApiClient, res: dict, payload: dict, priority: str) -> None:
-    """The review panel for a document that did not go the green path (or has no policy decision at all)."""
+def _render_intake_review(client: ApiClient, res: dict, payload: dict, priority: str) -> bool:
+    """The review panel for a document that did not go the green path (or has no policy decision at all). Returns whether
+    it was shown: the panel then replaces the manual commit form."""
     document_id = payload.get("document_id")
     draft = st.session_state.get("_loaded_intake_draft")
     if not document_id or not draft or st.session_state.get("_loaded_intake_doc_id") != document_id:
-        return
+        return False
     policy = draft.get("policy")
     if policy and policy.get("path") == "auto_register":
-        return
+        return False
     render_review_panel(
         client,
         key=f"review-doc-{document_id}",
@@ -53,6 +54,7 @@ def _render_intake_review(client: ApiClient, res: dict, payload: dict, priority:
         intake=_case_body(res, payload, priority),
         document_id=document_id,
     )
+    return True
 
 
 def _render_sla_alerts(client: ApiClient) -> None:
@@ -263,40 +265,41 @@ def render_yahya_view(client: ApiClient) -> None:
                         if sc.get("last_event"):
                             st.write(f"- **آخر إجراء مسجل**: {sc['last_event']}")
 
-            _render_intake_review(client, res, payload, prio)
+            panel_shown = _render_intake_review(client, res, payload, prio)
 
-            st.divider()
-            # Commit Case Section
-            st.subheader("اعتماد وقيد المعاملة")
-            st.caption("تسجيل المعاملة رسمياً في سجلات الإدارة وإنشاء حدث القيد الأولي (EV-001).")
+            if not panel_shown:
+                st.divider()
+                # Commit Case Section (the manual form; the human-review panel replaces it when shown)
+                st.subheader("اعتماد وقيد المعاملة")
+                st.caption("تسجيل المعاملة رسمياً في سجلات الإدارة وإنشاء حدث القيد الأولي (EV-001).")
 
-            commit_cols = st.columns(2)
-            with commit_cols[0]:
-                final_prio = st.selectbox(
-                    "الأولوية المعتمدة",
-                    options=["P1", "P2", "P3"],
-                    index=["P1", "P2", "P3"].index(prio) if prio in ["P1", "P2", "P3"] else 1,
-                    key="commit_prio",
-                )
-            with commit_cols[1]:
-                initial_notes = st.text_input(
-                    "ملاحظة حدث القيد الأولي",
-                    value="قيد المعاملة عبر نظام الاستقبال والفرز الآلي",
-                    key="commit_notes",
-                )
-
-            if st.button("اعتماد وقيد المعاملة رسمياً (Commit Case)", type="primary"):
-                create_body = {**_case_body(res, payload, final_prio), "initial_event_description": initial_notes.strip()}
-                try:
-                    new_case = client.create_case(create_body)
-                    st.success(
-                        f"تم قيد المعاملة بنجاح برقم: {new_case['case_id']} تحت ملف الموظف: {new_case['per_id']}"
+                commit_cols = st.columns(2)
+                with commit_cols[0]:
+                    final_prio = st.selectbox(
+                        "الأولوية المعتمدة",
+                        options=["P1", "P2", "P3"],
+                        index=["P1", "P2", "P3"].index(prio) if prio in ["P1", "P2", "P3"] else 1,
+                        key="commit_prio",
                     )
-                    # Clear session state
-                    del st.session_state["last_eval_result"]
-                    del st.session_state["last_eval_payload"]
-                except (Unreachable, ApiError) as err:
-                    st.error(f"تعذّر اعتماد المعاملة: {err}")
+                with commit_cols[1]:
+                    initial_notes = st.text_input(
+                        "ملاحظة حدث القيد الأولي",
+                        value="قيد المعاملة عبر نظام الاستقبال والفرز الآلي",
+                        key="commit_notes",
+                    )
+
+                if st.button("اعتماد وقيد المعاملة رسمياً (Commit Case)", type="primary"):
+                    create_body = {**_case_body(res, payload, final_prio), "initial_event_description": initial_notes.strip()}
+                    try:
+                        new_case = client.create_case(create_body)
+                        st.success(
+                            f"تم قيد المعاملة بنجاح برقم: {new_case['case_id']} تحت ملف الموظف: {new_case['per_id']}"
+                        )
+                        # Clear session state
+                        del st.session_state["last_eval_result"]
+                        del st.session_state["last_eval_payload"]
+                    except (Unreachable, ApiError) as err:
+                        st.error(f"تعذّر اعتماد المعاملة: {err}")
 
     # ------------------------------------------------------------------ Tab 2: SLA alerts
     with tabs[1]:

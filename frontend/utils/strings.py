@@ -165,6 +165,7 @@ POLICY_REASON_LABELS = {
     "amount:over_limit": "المبلغ يتجاوز حد القيد الآلي",
     "confidence:below_threshold": "ثقة الاستخراج دون العتبة أو غير معروفة",
     "ocr:below_threshold": "ثقة قراءة المسح الضوئي دون العتبة",
+    "ocr:vlm_reread": "أُعيدت قراءة صفحة بنموذج الرؤية (لم تُعاير بعد)",
     "policy:missing": "لا قرار سياسة محفوظ",
 }
 POLICY_REASON_PREFIX_LABELS = {
@@ -197,14 +198,16 @@ APPROVE_TARGET = "المعاملة التي يُسجَّل عليها الإجر
 APPROVE_PRECEDENT = "السابقة المراد الربط بها"
 APPROVE_NOTE = "ملاحظة المراجع (اختيارية)"
 APPROVE_NO_TARGET = "لا توجد معاملة قائمة يُسجَّل عليها هذا الإجراء. صحّح الحقول وأعد التقييم."
-APPROVE_NO_TARGET_CORRECTION = "لا توجد معاملة قائمة يُسجَّل عليها الطلب. أرسل الطلب بنص المسودة، وصحّح قيم المستند من صفحة «تفاصيل المستند» ثم أعد التقييم."
+APPROVE_NO_TARGET_CORRECTION = "لا توجد بيانات استقبال لفتح معاملة بانتظار التصحيح. صحّح الحقول وأعد التقييم."
 APPROVE_NO_PRECEDENT = "لا توجد سابقة مغلقة للربط بها."
 APPROVE_SAVED_EVENT = "سُجِّل الحدث {ev_id} على المعاملة {case_id} باسم المراجع (بشري)."
 APPROVE_SAVED_CASE = "قُيِّدت المعاملة {case_id} تحت ملف الموظف {per_id} باسم المراجع (بشري)."
+APPROVE_SAVED_WAITING = "فُتحت المعاملة {case_id} بحالة «بانتظار الإفادة» تحت ملف الموظف {per_id} باسم المراجع (بشري)."
 APPROVE_FAILED = "تعذّر الاعتماد: {reason}"
 EVENT_DESC_LINK = "اعتماد بشري: ربط بمعاملة قائمة بعد المراجعة"
 EVENT_DESC_NEW = "اعتماد بشري: قيد معاملة جديدة بعد المراجعة"
 EVENT_DESC_CORRECTION = "اعتماد بشري: طلب تصحيح أو استكمال البيانات"
+EVENT_DESC_CORRECTION_NEW = "اعتماد بشري: فتح معاملة بانتظار التصحيح أو استكمال البيانات"
 EVENT_REASON = "الإجراء المقترح: {action}"
 EVENT_REASON_CITED = "السوابق: {cited}"
 EVENT_REASON_TARGET = "المربوطة بـ: {target}"

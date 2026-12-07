@@ -100,6 +100,7 @@ def _save_intake_draft(
     intake_draft: IntakeDraftExtraction,
     auto_intake: bool,
     payroll_warnings: Sequence = (),
+    vlm_reread: bool = False,
 ) -> None:
     evaluation_json: str | None = None
     policy_json: str | None = None
@@ -119,7 +120,7 @@ def _save_intake_draft(
         evaluation_json = json.dumps(eval_result.model_dump(mode="json"), ensure_ascii=False)
         policy = evaluate_policy_gate(eval_result, intake_draft.confidence, payroll_warnings,
                                       intake_draft.domain, intake_draft.monetary_amount,
-                                      ocr_confidence=document.ocr_confidence)
+                                      ocr_confidence=document.ocr_confidence, vlm_reread=vlm_reread)
         policy_json = policy.model_dump_json()
 
     session.add(
@@ -156,7 +157,7 @@ def process_document(state, document_id: int, auto_intake: bool = False) -> None
                 raise ProcessingError("The stored file is missing")
             parsed = parse_document(path, document.file_type, state.ocr_page)
             document.ocr_confidence = parsed.ocr_confidence                 # None for anything that was not scanned
-            document.review_flag = needs_ocr_review(parsed.ocr_confidence)
+            document.review_flag = needs_ocr_review(parsed.ocr_confidence) or parsed.vlm_reread
             # Payroll extraction only learns from payroll corrections: the examples are filtered by domain in the index.
             examples_for = functools.partial(state.learning.examples_for, domain=EXTRACTION_DOMAIN)
             drafts = cap_by_ocr(state.extractor.extract(parsed.text, examples_for, state.layouts),
@@ -172,7 +173,7 @@ def process_document(state, document_id: int, auto_intake: bool = False) -> None
                 )
                 if auto_intake:
                     _save_intake_draft(session, document, _build_payroll_intake_draft(document, drafts), True,
-                                       _payroll_warnings(drafts))
+                                       _payroll_warnings(drafts), parsed.vlm_reread)
             else:
                 extract_intake_fn = getattr(state.extractor, "extract_intake_draft", None)
                 intake_draft = extract_intake_fn(parsed.text) if callable(extract_intake_fn) else None
@@ -188,7 +189,7 @@ def process_document(state, document_id: int, auto_intake: bool = False) -> None
                     raise ProcessingError("No payroll record was found in the document")
                 if parsed.ocr_confidence is not None and intake_draft.confidence is not None:
                     intake_draft.confidence = min(intake_draft.confidence, parsed.ocr_confidence)
-                _save_intake_draft(session, document, intake_draft, auto_intake)
+                _save_intake_draft(session, document, intake_draft, auto_intake, vlm_reread=parsed.vlm_reread)
             document.status, document.error_message = "completed", None
         except ProcessingError as exc:
             session.rollback()

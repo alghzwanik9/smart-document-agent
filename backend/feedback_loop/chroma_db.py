@@ -85,6 +85,17 @@ class CorrectionStore:
         if vector_ids:
             self.collection.delete(ids=vector_ids)
 
+    def backfill_domain(self, domain: str = "PAY") -> int:
+        """One-off migration: corrections recorded before domains existed get `domain`, so the strict domain filter can
+        offer them again. Idempotent; returns how many were updated."""
+        reply = self.collection.get(include=["metadatas"])
+        legacy = [(vector_id, metadata) for vector_id, metadata in zip(reply["ids"], reply["metadatas"])
+                  if not metadata.get("domain")]
+        if legacy:
+            self.collection.update(ids=[vector_id for vector_id, _ in legacy],
+                                   metadatas=[{**metadata, "domain": domain} for _, metadata in legacy])
+        return len(legacy)
+
     def count(self) -> int:
         return self.collection.count()
 

@@ -131,12 +131,14 @@ class VisionExtractor(FakeExtractor):
         return PAYROLL_TEXT
 
 
-def test_a_page_re_read_by_the_vision_model_is_not_capped_or_flagged(settings):
+def test_a_page_re_read_by_the_vision_model_is_flagged_and_goes_to_a_person(settings):
     vlm_settings = dataclasses.replace(settings, vlm_model="vision-test")
     document, confidences, draft = process(vlm_settings, "scan.pdf", samples.scanned_pdf_bytes(),
                                            ocr_page=scan("blurry", 0.42), extractor=VisionExtractor(drafts=drafts()))
-    assert document["ocr_confidence"] is None and document["review_flag"] is False
-    assert set(confidences.values()) == {0.95} and draft["policy"]["path"] == "auto_register"
+    assert document["ocr_confidence"] is None                      # Tesseract's score says nothing about the model's text
+    assert document["review_flag"] is True                         # until the model is calibrated on real documents
+    assert set(confidences.values()) == {0.95}                     # the fields are not capped by a score nobody measured
+    assert draft["policy"]["path"] == "human_review" and draft["policy"]["reasons"] == ["ocr:vlm_reread"]
 
 
 # ---------------------------------------------------------------------- a PDF with a digital page and a scanned one

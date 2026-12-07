@@ -211,6 +211,12 @@ class CaseEventCreateRequest(BaseModel):
     document_id: int | None = None
 
 
+class CaseCloseRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=2000)    # how the case ended: it becomes the precedent text
+    actor: ActorType = "human"
+    document_id: int | None = None
+
+
 class CaseEventOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -252,6 +258,7 @@ class CaseCreateRequest(BaseModel):
     subject: str
     domain: str = "PAY"
     priority: str = "P2"
+    status: Literal["NEW", "WAI"] = "NEW"     # WAI: opened to wait for a correction a reviewer asked for
     statutory_deadline: datetime | None = None
     reference_number: str | None = None
     monetary_amount: float | None = None
