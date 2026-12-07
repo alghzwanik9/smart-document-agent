@@ -8,6 +8,8 @@ Domain layer:
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Callable
+
 import streamlit as st
 
 from components.review_panel import render_review_panel
@@ -57,28 +59,40 @@ def _render_intake_review(client: ApiClient, res: dict, payload: dict, priority:
     return True
 
 
-def _render_close_case(client: ApiClient, case: dict) -> None:
-    """Close an open case with a reason. The page then reruns, so the search below shows the new status at once."""
-    if case["status"] == "CLS":
-        return
+def _render_status_change(client: ApiClient, case: dict, *, key: str, change: Callable[[str, str], dict], texts: dict) -> None:
+    """A reason field and a button that change a case's status. The page then reruns, so the search below shows the new
+    status at once. `texts` holds the label, placeholder, note, button, required, done and failed strings."""
     case_id = case["case_id"]
     st.divider()
-    reason = st.text_input(strings.CLOSE_REASON_LABEL, key=f"close-reason-{case_id}",
-                           placeholder=strings.CLOSE_REASON_PLACEHOLDER)
-    st.caption(strings.CLOSE_NOTE)
-    if not st.button(strings.CLOSE_BUTTON, key=f"close-{case_id}"):
+    reason = st.text_input(texts["label"], key=f"{key}-reason-{case_id}", placeholder=texts["placeholder"])
+    st.caption(texts["note"])
+    if not st.button(texts["button"], key=f"{key}-{case_id}"):
         return
     if not reason.strip():
-        st.warning(strings.CLOSE_REASON_REQUIRED)
+        st.warning(texts["required"])
         return
     try:
-        closed = client.close_case(case_id, reason.strip())
+        changed = change(case_id, reason.strip())
     except (Unreachable, ApiError) as err:
-        st.error(strings.CLOSE_FAILED.format(reason=err))
+        st.error(texts["failed"].format(reason=err))
         return
     events = client.get_case(case_id).get("events") or [{}]
-    st.session_state["_close_notice"] = strings.CLOSE_DONE.format(case_id=closed["case_id"], ev_id=events[-1].get("ev_id", "-"))
+    st.session_state["_status_notice"] = texts["done"].format(case_id=changed["case_id"], ev_id=events[-1].get("ev_id", "-"))
     st.rerun()
+
+
+def _render_case_status_change(client: ApiClient, case: dict) -> None:
+    """An open case can be closed with a reason; a closed one can be reopened with a reason."""
+    if case["status"] == "CLS":
+        _render_status_change(client, case, key="reopen", change=client.reopen_case, texts={
+            "label": strings.REOPEN_REASON_LABEL, "placeholder": strings.REOPEN_REASON_PLACEHOLDER,
+            "note": strings.REOPEN_NOTE, "button": strings.REOPEN_BUTTON, "required": strings.REOPEN_REASON_REQUIRED,
+            "done": strings.REOPEN_DONE, "failed": strings.REOPEN_FAILED})
+        return
+    _render_status_change(client, case, key="close", change=client.close_case, texts={
+        "label": strings.CLOSE_REASON_LABEL, "placeholder": strings.CLOSE_REASON_PLACEHOLDER,
+        "note": strings.CLOSE_NOTE, "button": strings.CLOSE_BUTTON, "required": strings.CLOSE_REASON_REQUIRED,
+        "done": strings.CLOSE_DONE, "failed": strings.CLOSE_FAILED})
 
 
 def _render_sla_alerts(client: ApiClient) -> None:
@@ -334,7 +348,7 @@ def render_yahya_view(client: ApiClient) -> None:
         st.subheader("البحث الهرمي في ملفات الموظفين والمعاملات")
         st.caption("استعلام شامل عبر الاسم، الرقم الوظيفي، رقم المعاملة، أو رقم المرجع مع عرض التدرج الهرمي (PER ➔ CASE ➔ EV).")
 
-        if notice := st.session_state.pop("_close_notice", None):
+        if notice := st.session_state.pop("_status_notice", None):
             st.success(notice)
         search_q = st.text_input("نص البحث", placeholder="أدخل اسم الموظف، الرقم الوظيفي، رقم المعاملة، أو رقم المرجع...")
         if search_q.strip():
@@ -386,7 +400,7 @@ def render_yahya_view(client: ApiClient) -> None:
                                             for e in events
                                         ]
                                         st.dataframe(ev_data, hide_index=True, width="stretch")
-                                    _render_close_case(client, c)
+                                    _render_case_status_change(client, c)
             except (Unreachable, ApiError) as err:
                 st.error(f"خطأ أثناء البحث: {err}")
 

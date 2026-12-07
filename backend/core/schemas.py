@@ -217,6 +217,13 @@ class CaseCloseRequest(BaseModel):
     document_id: int | None = None
 
 
+class CaseReopenRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=2000)    # why a closed case is open again
+    status: Literal["ANL", "WAI"] = "ANL"                 # where it resumes: under analysis, or waiting for a correction
+    actor: ActorType = "human"
+    document_id: int | None = None
+
+
 class CaseEventOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

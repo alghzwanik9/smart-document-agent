@@ -89,6 +89,84 @@ def test_a_failing_index_does_not_undo_the_close(client, precedents, monkeypatch
     assert client.get(f"/yahya/cases/{case_id}", headers=HEADERS).json()["status"] == "CLS"
 
 
+# ---------------------------------------------------------------------- reopening a closed case
+def reopen(client, case_id, reason="ظهرت مستندات جديدة", **extra):
+    return client.post(f"/yahya/cases/{case_id}/reopen", json={"reason": reason, **extra}, headers=HEADERS)
+
+
+def closed_case(client) -> str:
+    case_id = new_case(client, "صرف بدل سكن متأخر")
+    close(client, case_id)
+    return case_id
+
+
+def test_reopening_returns_the_case_to_analysis_and_clears_the_close_reason(client):
+    case_id = closed_case(client)
+    reply = reopen(client, case_id)
+    assert reply.status_code == 200
+    assert reply.json()["status"] == "ANL" and reply.json()["close_reason"] is None
+
+
+def test_a_case_can_resume_as_waiting_but_not_as_any_other_status(client):
+    case_id = closed_case(client)
+    assert reopen(client, case_id, status="NEW").status_code == 422
+    assert reopen(client, case_id, status="CLS").status_code == 422
+    assert reopen(client, case_id, status="WAI").json()["status"] == "WAI"
+
+
+def test_reopening_appends_a_stamped_event_and_keeps_the_history(client):
+    case_id = closed_case(client)
+    reopen(client, case_id, actor="human")
+    history = events(client, case_id)
+    assert [e.ev_id for e in history] == ["EV-001", "EV-002", "EV-003"]
+    last = history[-1]
+    assert (last.event_type, last.old_value, last.new_value, last.actor, last.policy_version) == \
+        ("STATUS_CHANGE", "CLS", "ANL", "human", POLICY_VERSION)
+    assert last.reason == "ظهرت مستندات جديدة"
+
+
+def test_only_a_closed_case_can_be_reopened(client):
+    case_id = new_case(client, "صرف بدل سكن متأخر")
+    assert reopen(client, case_id).status_code == 409
+    assert len(events(client, case_id)) == 1
+    closed = closed_case(client)
+    reopen(client, closed)
+    assert reopen(client, closed).status_code == 409
+
+
+def test_reopening_refuses_an_unknown_case_an_empty_reason_and_a_missing_key(client):
+    assert reopen(client, "PAY-2000-999").status_code == 404
+    case_id = closed_case(client)
+    assert reopen(client, case_id, reason="").status_code == 422
+    assert reopen(client, case_id, reason="   ").status_code == 422
+    assert reopen(client, case_id, actor="robot").status_code == 422
+    assert client.get(f"/yahya/cases/{case_id}", headers=HEADERS).json()["status"] == "CLS"
+    assert client.post(f"/yahya/cases/{case_id}/reopen", json={"reason": "x"}).status_code in (401, 403)
+
+
+def test_a_reopened_case_leaves_the_precedent_index_at_once(client, precedents):  # noqa: F811
+    case_id = closed_case(client)
+    assert precedents.count() == 1
+    reopen(client, case_id)
+    assert precedents.count() == 0
+    assert precedents.search("صرف بدل سكن متأخر", "PAY", 3) == []
+
+
+def test_a_failing_index_does_not_undo_the_reopening(client, precedents, monkeypatch):  # noqa: F811
+    case_id = closed_case(client)
+    monkeypatch.setattr(type(precedents), "indexed", lambda self: (_ for _ in ()).throw(RuntimeError("down")))
+    assert reopen(client, case_id).status_code == 200
+    assert client.get(f"/yahya/cases/{case_id}", headers=HEADERS).json()["status"] == "ANL"
+
+
+def test_a_reopened_case_can_be_closed_again_and_returns_to_the_index(client, precedents):  # noqa: F811
+    case_id = closed_case(client)
+    reopen(client, case_id)
+    assert close(client, case_id, reason="سُوّيت بعد المراجعة").status_code == 200
+    assert [e.ev_id for e in events(client, case_id)][-1] == "EV-004"
+    assert precedents.count() == 1
+
+
 def test_a_waiting_case_can_be_opened_by_the_create_endpoint_only_as_new_or_wai(client):
     body = {"full_name": "موظف", "subject": "تصحيح", "domain": "PAY"}
     assert client.post("/yahya/cases", json={**body, "status": "WAI"}, headers=HEADERS).json()["status"] == "WAI"

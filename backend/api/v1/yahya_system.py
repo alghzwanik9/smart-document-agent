@@ -6,6 +6,7 @@ Provides:
 - GET /yahya/cases/{case_id} (case details with events and relations)
 - POST /yahya/cases/{case_id}/events (append-only event addition)
 - POST /yahya/cases/{case_id}/close (status -> CLS with a STATUS_CHANGE event; the case then enters the closed_cases RAG)
+- POST /yahya/cases/{case_id}/reopen (CLS -> ANL/WAI with a STATUS_CHANGE event; the case leaves the closed_cases RAG)
 - POST /yahya/cases/{case_id}/relations (case relationships)
 - GET /yahya/search (hierarchical tree search PER -> CASE -> EV)
 - GET /yahya/sync-export (append-only sync summary in JSON or Markdown)
@@ -33,6 +34,7 @@ from core.schemas import (
     CaseOut,
     CaseRelationCreateRequest,
     CaseRelationOut,
+    CaseReopenRequest,
     IntakeEvaluationRequest,
     IntakeEvaluationResult,
     PersonOut,
@@ -305,6 +307,47 @@ def close_case(
             old_value=previous,
             new_value="CLS",
             reason=case.close_reason,
+            actor=body.actor,
+            document_id=body.document_id if body.document_id is not None else case.document_id,
+            resync=resync,
+        ))
+        session.commit()
+        session.refresh(case)
+        return case
+
+    case = _execute_with_retry(session, _op)
+    sync_closed_cases(session, request.app.state.precedents)
+    return case
+
+
+@router.post("/cases/{case_id}/reopen", response_model=CaseOut)
+def reopen_case(
+    case_id: str,
+    body: CaseReopenRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> CaseRecord:
+    """Reopen a closed case (CLS -> ANL or WAI): appends a stamped STATUS_CHANGE event, clears the close reason, then
+    takes the case out of the precedent index. A failure of the index never undoes the reopening."""
+    def _op(resync: bool) -> CaseRecord:
+        case = session.get(CaseRecord, case_id)
+        if case is None:
+            raise HTTPException(status_code=404, detail="Case not found")
+        if case.status != "CLS":
+            raise HTTPException(status_code=409, detail="Only a closed case can be reopened")
+
+        reason = body.reason.strip()
+        if not reason:
+            raise HTTPException(status_code=422, detail="A reopening reason is required")
+        case.status = body.status
+        case.close_reason = None
+        session.add(new_case_event(
+            session, case_id,
+            event_type="STATUS_CHANGE",
+            description=f"إعادة فتح المعاملة: {reason}",
+            old_value="CLS",
+            new_value=body.status,
+            reason=reason,
             actor=body.actor,
             document_id=body.document_id if body.document_id is not None else case.document_id,
             resync=resync,

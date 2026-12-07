@@ -144,6 +144,11 @@ class ApiClient:
         force, and indexes the case as a precedent. Returns the closed case."""
         return self._request("POST", f"/yahya/cases/{case_id}/close", json={"reason": reason, "actor": "human"}).json()
 
+    def reopen_case(self, case_id: str, reason: str) -> dict:
+        """A person reopens a closed case: the backend sets ANL, appends the stamped STATUS_CHANGE event and takes the case
+        out of the precedent index. Returns the reopened case."""
+        return self._request("POST", f"/yahya/cases/{case_id}/reopen", json={"reason": reason, "actor": "human"}).json()
+
     def generate_draft(self, payload: DraftRequest) -> DraftResponse:
         """A review brief and a draft reply for a person to read. Nothing is written to the registry."""
         return self._request("POST", "/api/v1/drafts/generate", json=payload, timeout=DRAFT_TIMEOUT_SECONDS).json()

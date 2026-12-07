@@ -245,7 +245,8 @@ def test_the_status_changes_in_the_page_at_once_and_the_close_form_goes(ui):
     page.text_input(key=f"close-reason-{case_id}").set_value("تم").run()
     press(page, f"close-{case_id}")
     assert any(case_id in e.label and "مغلقة" in e.label for e in page.expander)
-    assert not [b for b in page.button if b.key == f"close-{case_id}"]    # no reopen, and no second close
+    assert not [b for b in page.button if b.key == f"close-{case_id}"]    # no second close
+    assert page.button(key=f"reopen-{case_id}").label == "إعادة فتح القضية"
 
 
 def test_closing_needs_a_reason_and_writes_nothing_without_one(ui):
@@ -263,6 +264,55 @@ def test_a_case_that_is_already_closed_shows_no_close_form(ui):
     client.post(f"/yahya/cases/{case_id}/close", json={"reason": "تم"}, headers=HEADERS)
     page = searched(open_page, "بدل سكن")
     assert not [b for b in page.button if b.key == f"close-{case_id}"]
+
+
+# ---------------------------------------------------------------------- reopening a closed case from the hierarchy search
+def test_a_closed_case_found_by_search_can_be_reopened_with_a_reason(ui):
+    client, open_page = ui
+    case_id = new_case(client, "صرف بدل سكن متأخر")
+    client.post(f"/yahya/cases/{case_id}/close", json={"reason": "تم"}, headers=HEADERS)
+    assert client.app.state.precedents.count() == 1
+    page = searched(open_page, "بدل سكن")
+    page.text_input(key=f"reopen-reason-{case_id}").set_value("ظهرت مستندات جديدة").run()
+    press(page, f"reopen-{case_id}")
+
+    with client.app.state.db.session() as session:
+        case = session.get(CaseRecord, case_id)
+        assert (case.status, case.close_reason) == ("ANL", None)
+    event = events_of(client, case_id)[-1]
+    assert (event.ev_id, event.event_type, event.actor, event.old_value, event.new_value, event.reason, event.policy_version) == \
+        ("EV-003", "STATUS_CHANGE", "human", "CLS", "ANL", "ظهرت مستندات جديدة", POLICY_VERSION)
+    assert f"أُعيد فتح المعاملة {case_id} وسُجِّل الحدث EV-003" in texts(page)
+    assert client.app.state.precedents.count() == 0                        # out of the precedent index at once
+
+
+def test_after_reopening_the_status_shows_at_once_and_the_close_form_returns(ui):
+    client, open_page = ui
+    case_id = new_case(client, "صرف بدل سكن متأخر")
+    client.post(f"/yahya/cases/{case_id}/close", json={"reason": "تم"}, headers=HEADERS)
+    page = searched(open_page, "بدل سكن")
+    page.text_input(key=f"reopen-reason-{case_id}").set_value("ظهرت مستندات").run()
+    press(page, f"reopen-{case_id}")
+    assert any(case_id in e.label and "قيد الدراسة" in e.label for e in page.expander)
+    assert not [b for b in page.button if b.key == f"reopen-{case_id}"]
+    assert page.button(key=f"close-{case_id}").label == "إغلاق القضية"
+
+
+def test_reopening_needs_a_reason_and_writes_nothing_without_one(ui):
+    client, open_page = ui
+    case_id = new_case(client, "صرف بدل سكن متأخر")
+    client.post(f"/yahya/cases/{case_id}/close", json={"reason": "تم"}, headers=HEADERS)
+    page = searched(open_page, "بدل سكن")
+    press(page, f"reopen-{case_id}")
+    assert "اكتب سبب إعادة الفتح" in texts(page)
+    assert len(events_of(client, case_id)) == 2
+
+
+def test_an_open_case_shows_no_reopen_form(ui):
+    client, open_page = ui
+    case_id = new_case(client, "صرف بدل سكن متأخر")
+    page = searched(open_page, "بدل سكن")
+    assert not [b for b in page.button if b.key == f"reopen-{case_id}"]
 
 
 # ---------------------------------------------------------------------- P1 SLA alerts
