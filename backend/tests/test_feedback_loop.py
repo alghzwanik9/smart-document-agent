@@ -57,7 +57,7 @@ def test_putting_the_original_back_removes_the_example(client, learning):
 
 def test_deleting_a_document_takes_its_corrections_with_it(client, learning):
     document_id = uploaded(client)
-    kept = uploaded(client, "other.xlsx")
+    kept = uploaded(client, "other.xlsx", lambda: samples.xlsx_bytes(samples.variant_rows(1)))
     for target in (document_id, kept):
         correct(client, target, fields_of(client, target)["employee_name"]["id"], f"Fix {target}")
     assert learning.store.count() == 2
@@ -103,7 +103,7 @@ def test_the_criterion_a_similar_document_gets_the_correction_as_an_example(clie
     correct(client, first, fields_of(client, first)["employee_name"]["id"], "Ahmed M. Ali")
     assert extractor.examples[-1] == []                     # the first extraction had nothing to learn from
 
-    uploaded(client, "july.xlsx")                           # the sheet states "Ahmed Ali" again
+    uploaded(client, "july.xlsx", lambda: samples.xlsx_bytes(samples.variant_rows(1)))   # states "Ahmed Ali" again
     offered = extractor.examples[-1]
     assert [(e.field_name, e.original_value, e.corrected_value) for e in offered] == [
         ("employee_name", "Ahmed Ali", "Ahmed M. Ali")]
@@ -125,8 +125,8 @@ def test_the_number_of_examples_is_capped(settings, extractor, tmp_path):
         names = ["Ahmed Ali", "Ahmed Alia", "Ahmed Alii", "Ahmed Aly"]
         document_id = uploaded(client)
         for position, name in enumerate(names):
-            agent.store.upsert(f"fb-{position}", "employee_name", name, f"{name} fixed")
-        uploaded(client, "again.xlsx")
+            agent.store.upsert(f"fb-{position}", "employee_name", name, f"{name} fixed", domain="PAY")
+        uploaded(client, "again.xlsx", lambda: samples.xlsx_bytes(samples.variant_rows(1)))
     assert len(extractor.examples[-1]) == 2
 
 
@@ -142,7 +142,7 @@ def test_a_long_document_is_sampled_for_the_index_but_not_for_verbatim_matches(l
     learning.store.upsert("fb-1", "employee_name", "Ahmed Ali", "Ahmed M. Ali")
     calls = []
     real = learning.store.nearest
-    learning.store.nearest = lambda texts, per_text: calls.append(len(texts)) or real(texts, per_text)
+    learning.store.nearest = lambda texts, per_text, domain=None: calls.append(len(texts)) or real(texts, per_text, domain)
     long_sheet = "\n".join(f"row {number} | filler" for number in range(5000)) + "\nAhmed Ali | E001"
     offered = learning.examples_for(long_sheet)
     assert calls == [300]

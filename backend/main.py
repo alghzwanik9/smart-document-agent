@@ -5,19 +5,21 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from api.v1 import analytics, documents, feedback, yahya_system
+from api.v1 import analytics, documents, drafts, feedback, yahya_system
 from core.config import Settings, load_settings
 from database.connection import Database
 from document_processing.layout_store import LayoutStore
 from document_processing.llm_extractor import LLMExtractor
-from document_processing.ocr import make_ocr
+from document_processing.ocr import make_ocr, with_vlm_fallback
+from feedback_loop.case_precedents import PrecedentStore
 from feedback_loop.chroma_db import CorrectionStore
 from feedback_loop.learning_agent import LearningAgent
 
 
 def create_app(settings: Settings | None = None, extractor=None, ocr_page=None, learning=None,
-               layouts=None) -> FastAPI:
-    """`extractor`, `ocr_page`, `learning` and `layouts` can be replaced (tests do); by default they come from the settings."""
+               layouts=None, precedents=None, draft_llm=None) -> FastAPI:
+    """`extractor`, `ocr_page`, `learning`, `layouts`, `precedents` and `draft_llm` can be replaced (tests do); by default
+    they come from the settings. Without a configured local model the draft assistant writes its drafts by template."""
     settings = settings or load_settings()
 
     @asynccontextmanager
@@ -33,13 +35,21 @@ def create_app(settings: Settings | None = None, extractor=None, ocr_page=None, 
     app.state.settings = settings
     app.state.extractor = extractor or LLMExtractor(settings)
     app.state.ocr_page = ocr_page or make_ocr(settings.ocr_languages)
+    read_with_vlm = getattr(app.state.extractor, "read_page", None)
+    if settings.vlm_configured and callable(read_with_vlm):     # pages Tesseract is unsure of go to the local vision model
+        app.state.ocr_page = with_vlm_fallback(app.state.ocr_page, read_with_vlm)
     app.state.learning = learning or LearningAgent(CorrectionStore(settings.chroma_dir), settings)
+    app.state.precedents = precedents or PrecedentStore(settings.precedents_dir)
+    complete = getattr(app.state.extractor, "complete", None)
+    app.state.draft_llm = draft_llm or (complete if settings.llm_configured and callable(complete) else None)
     app.include_router(documents.router)
     app.include_router(documents.router, prefix="/api/v1", include_in_schema=False)
     app.include_router(feedback.router)
     app.include_router(analytics.router)
     app.include_router(yahya_system.router, prefix="/yahya")
     app.include_router(yahya_system.router, prefix="/api/v1/yahya", include_in_schema=False)
+    app.include_router(drafts.router, prefix="/drafts")
+    app.include_router(drafts.router, prefix="/api/v1/drafts", include_in_schema=False)
 
     @app.get("/health")
     def health() -> dict:

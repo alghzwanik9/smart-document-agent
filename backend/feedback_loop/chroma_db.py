@@ -9,9 +9,18 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
+from services.privacy import is_national_id_field, looks_like_national_id
+
 log = logging.getLogger("feedback_loop.chroma_db")
 
 COLLECTION = "corrections"
+
+
+def _where(domain: str | None) -> dict:
+    """Only verified corrections ever; and, when a domain is asked for, only those recorded under that domain."""
+    if domain is None:
+        return {"verified": True}
+    return {"$and": [{"verified": True}, {"domain": domain}]}
 
 
 @dataclass(frozen=True)
@@ -40,7 +49,7 @@ class CorrectionStore:
             from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
 
             self._path.mkdir(parents=True, exist_ok=True)
-            client = chromadb.PersistentClient(path=str(self._path))
+            client = chromadb.PersistentClient(path=str(self._path), settings=chromadb.Settings(anonymized_telemetry=False))
             self._collection = client.get_or_create_collection(
                 COLLECTION, metadata={"hnsw:space": "cosine"},
                 embedding_function=self._embedding_function or DefaultEmbeddingFunction(),
@@ -56,6 +65,9 @@ class CorrectionStore:
         verified: bool = True,
         domain: str | None = None,
     ) -> None:
+        if looks_like_national_id(original_value) or looks_like_national_id(corrected_value) \
+                or is_national_id_field(field_name):
+            raise ValueError("A national ID is never written to the vector store")     # never quote the value
         metadata: dict[str, str | bool] = {
             "field_name": field_name,
             "corrected_value": corrected_value,
@@ -76,9 +88,9 @@ class CorrectionStore:
     def count(self) -> int:
         return self.collection.count()
 
-    def everything(self) -> list[Neighbour]:
-        """Every stored correction, at distance 0: the caller decides which ones apply."""
-        reply = self.collection.get(include=["documents", "metadatas"])
+    def everything(self, domain: str | None = None) -> list[Neighbour]:
+        """Every verified correction (of `domain`, when given), at distance 0: the caller decides which ones apply."""
+        reply = self.collection.get(where=_where(domain), include=["documents", "metadatas"])
         return [
             Neighbour(
                 vector_id,
@@ -92,15 +104,17 @@ class CorrectionStore:
             for vector_id, document, metadata in zip(reply["ids"], reply["documents"], reply["metadatas"])
         ]
 
-    def nearest(self, texts: list[str], per_text: int) -> list[Neighbour]:
-        """For each text its `per_text` nearest corrections; a correction found by several texts keeps its best distance."""
+    def nearest(self, texts: list[str], per_text: int, domain: str | None = None) -> list[Neighbour]:
+        """For each text its `per_text` nearest verified corrections (of `domain`, when given: the filter is part of the
+        query, so a correction of another domain never takes a place among the nearest). A correction found by several
+        texts keeps its best distance."""
         total = self.count()
         if not texts or total == 0:
             return []
         reply = self.collection.query(
             query_texts=texts,
             n_results=min(per_text, total),
-            where={"verified": True},
+            where=_where(domain),
             include=["documents", "metadatas", "distances"],
         )
         best: dict[str, Neighbour] = {}

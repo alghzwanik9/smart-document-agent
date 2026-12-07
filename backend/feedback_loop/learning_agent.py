@@ -16,6 +16,7 @@ from core.config import Settings
 from core.schemas import LearnedCorrection
 from database.models import ExtractedField, FeedbackLoop
 from feedback_loop.chroma_db import CorrectionStore, Neighbour
+from services.privacy import is_national_id_field, looks_like_national_id
 
 log = logging.getLogger("feedback_loop.learning_agent")
 
@@ -71,6 +72,10 @@ class LearningAgent:
                 self._drop_vectors([feedback.vector_id])
                 feedback.vector_id = None
             return
+        if looks_like_national_id(field.original_value) or looks_like_national_id(field.corrected_value) \
+                or is_national_id_field(field.field_name):
+            feedback.vector_id = None     # the record stays in SQLite; a national ID never reaches the vector store
+            return
         vector_id = f"fb-{feedback.id}"
         feedback.vector_id = self._guard(
             lambda: self.store.upsert(
@@ -121,9 +126,9 @@ class LearningAgent:
                 if n.vector_id not in found or n.distance < found[n.vector_id].distance:
                     found[n.vector_id] = n
 
-        if not self._guard(lambda: keep(self._written_in(text, self.store.everything()))):
+        if not self._guard(lambda: keep(self._written_in(text, self.store.everything(domain)))):
             return []
-        self._guard(lambda: keep([n for n in self.store.nearest(_cells(text), settings.learning_examples)
+        self._guard(lambda: keep([n for n in self.store.nearest(_cells(text), settings.learning_examples, domain)
                                   if n.distance <= settings.learning_max_distance]))
         nearest_first = sorted(found.values(), key=lambda n: n.distance)[:settings.learning_examples]
         return [LearnedCorrection(n.field_name, n.original_value, n.corrected_value) for n in nearest_first]

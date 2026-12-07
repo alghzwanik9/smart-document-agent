@@ -80,7 +80,8 @@ def test_putting_the_original_value_back_cancels_the_correction(client):
 
 
 def test_a_field_of_another_document_or_a_missing_one_is_not_found(client):
-    first, second = uploaded(client), uploaded(client)
+    first = uploaded(client)
+    second = uploaded(client, "second.xlsx", lambda: samples.xlsx_bytes(samples.variant_rows(1)))
     net = fields_of(client, first)["net_salary"]
 
     assert correct(client, second, net["id"], "1").status_code == 404
