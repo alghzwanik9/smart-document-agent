@@ -444,7 +444,7 @@ def sync_export(
 
     # Format Markdown
     lines = [
-        "# سجل نظام YMG للإدارة",
+        "# سجل نظام YMG",
         f"**تاريخ التصدير**: {exported_at}",
         f"**إجمالي ملفات الموظفين (PER)**: {len(persons)}",
         f"**إجمالي المعاملات المقيدة (CASE)**: {len(all_cases)}",

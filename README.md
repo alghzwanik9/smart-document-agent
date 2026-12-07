@@ -1,4 +1,4 @@
-# YMG
+# HR Analysis (نظام YMG)
 
 Uploads payroll sheets (PDF, Word, Excel, CSV), extracts one record per employee with an LLM, and shows them for
 review. The full specification is `blueprint.md`; this file says how to run what exists.

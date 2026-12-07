@@ -416,7 +416,7 @@ def test_yahya_search_hierarchy_and_sync_export_api(client):
     assert sync_md_resp.status_code == 200
     assert sync_md_resp.headers["content-type"].startswith("text/markdown")
     md_content = sync_md_resp.text
-    assert "# سجل نظام YMG للإدارة" in md_content
+    assert "# سجل نظام YMG" in md_content
     assert case_id in md_content
 
 

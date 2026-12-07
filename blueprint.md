@@ -1,13 +1,13 @@
 ---
 slug: "smart-document-agent"
-title: "نظام YMG"
+title: "HR Analysis"
 created: 2026-10-18
 status: ready
 stack: ["Frontend: Streamlit", "Backend: FastAPI + Uvicorn", "PDF: PyMuPDF (النص وتحويل الصفحات إلى صور) + pdfplumber (الجداول)", "OCR: Tesseract عبر pytesseract (العربية والإنجليزية)", "Excel/CSV: openpyxl (قراءة وكتابة بالحفاظ على التنسيق) + pandas (CSV والتحليل)", "Word: python-docx", "Relational DB: SQLite عبر SQLAlchemy", "Vector Store: ChromaDB", "LLM: واجهة HTTP قابلة للضبط (المزود والنموذج من متغيرات البيئة)", "Validation: Pydantic", "Testing: pytest + httpx", "Packaging: Docker Compose"]
 skills: ["smart-document-agent-conventions", "impeccable", "developing-with-streamlit", "api-patterns", "database-design", "emil-break-ui", "i18n-localization"]
 ---
 
-# وثيقة المعمارية والبلوبرينت: نظام YMG
+# وثيقة المعمارية والبلوبرينت: HR Analysis
 
 **الشعار/الوصف المختصر**: *استخراج وتحليل وتعديل المستندات بذكاء مع تعلم تراكمي*
 
@@ -489,3 +489,9 @@ skills: ["smart-document-agent-conventions", "impeccable", "developing-with-stre
   4. (المسار 4 - R4): ضبط وإعداد حزم Docker (`Dockerfile.backend` مع Tesseract 5.4 و`ara+eng`، `Dockerfile.frontend` مع أنماط RTL، ضبط `.dockerignore` و`docker-compose.yml`).
 - **ما تحقق (2026-11-15):** اجتياز **255 اختباراً** في الـ backend بنسبة نجاح 100% دون أي تراجع، مع تغطية شاملة لجميع المسارات الحسابية والتقريبية والشذوذ الإحصائي.
 - **التاريخ:** 2026-11-15
+
+### تسمية المشروع والواجهة
+
+- **السبب:** طلب المستخدم تسمية المشروع بشكل عام `HR Analysis` مع إبقاء اسم وحدة الحوكمة وقيد المعاملات `نظام YMG` وحذف أي إشارة إلى أسماء أشخاص أو جامعات في الواجهة.
+- **القرارات:** تعيين `APP_TITLE = "HR Analysis — تحليل الموارد البشرية"` وعنوان FastAPI إلى `"HR Analysis"`، وتعيين `YAHYA_TITLE = "نظام YMG"` وعنوان تصدير Markdown إلى `# سجل نظام YMG`، مع إعادة تحميل `utils.strings` في `frontend/app.py` لتفادي بقاء النصوص المخزنة مؤقتاً عند إعادة النشر.
+- **التاريخ:** 2026-12-07

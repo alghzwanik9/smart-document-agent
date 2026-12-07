@@ -1,6 +1,6 @@
 """Every piece of interface text, so the language is changed here and nowhere else."""
 
-APP_TITLE = "نظام YMG"
+APP_TITLE = "HR Analysis — تحليل الموارد البشرية"
 APP_CAPTION = "ارفع كشوف الرواتب (PDF وWord وExcel وCSV) ليستخرج النظام بياناتها ويعرضها للمراجعة."
 
 UPLOAD_HEADER = "رفع المستندات"
@@ -122,7 +122,7 @@ COLUMN_DATE = "تاريخ التصحيح"
 COLUMN_DOCUMENT = "المستند"
 
 # ---------------------------------------------------------------------- YMG governance & intake
-YAHYA_TITLE = "نظام YMG للإدارة"
+YAHYA_TITLE = "نظام YMG"
 YAHYA_CAPTION = "بوابة حوكمة وقيد المعاملات، الفرز الذكي والتحقق من سوابق القضايا، والتتبع الهرمي لسجل الموظف."
 TAB_INTAKE = "تقييم وقيد المعاملات"
 TAB_SEARCH = "البحث الهرمي وسجل المعاملات"

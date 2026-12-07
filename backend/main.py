@@ -29,7 +29,7 @@ def create_app(settings: Settings | None = None, extractor=None, ocr_page=None, 
         yield
         app.state.db.dispose()
 
-    app = FastAPI(title="YMG", lifespan=lifespan)
+    app = FastAPI(title="HR Analysis", lifespan=lifespan)
     app.state.settings = settings
     app.state.extractor = extractor or LLMExtractor(settings)
     app.state.ocr_page = ocr_page or make_ocr(settings.ocr_languages)

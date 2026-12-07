@@ -1,9 +1,12 @@
+import importlib
+from pathlib import Path
+
 import streamlit as st
 
-from pathlib import Path
 from components.document_table import render_document_table
 from components.upload_widget import render_upload
 from utils import strings
+importlib.reload(strings)
 from utils.api_client import shared_client
 from utils.rtl import inject_rtl
 
