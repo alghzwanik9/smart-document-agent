@@ -48,8 +48,8 @@ from services.intake_matcher import (
     calculate_statutory_priority,
     evaluate_intake,
     generate_case_id,
-    generate_event_id,
     generate_person_id,
+    new_case_event,
     validate_case_status,
     validate_relation_type,
 )
@@ -158,17 +158,18 @@ def create_case_endpoint(
 
         # Create initial EV-001 event
         initial_desc = body.initial_event_description or "تسجيل وقيد المعاملة في نظام YMG"
-        initial_event = CaseEvent(
-            case_id=case_id,
-            ev_id=generate_event_id(session, case_id, resync=resync),
+        session.add(new_case_event(
+            session, case_id,
             event_type="INTAKE",
             description=initial_desc,
             new_value="NEW",
             reason="قيد المعاملة الواردة",
             actor=body.actor,
             confidence=body.confidence,
-        )
-        session.add(initial_event)
+            policy_version=body.policy_version,
+            document_id=body.document_id,
+            resync=resync,
+        ))
         session.commit()
         session.refresh(case)
         return case
@@ -254,10 +255,8 @@ def add_case_event(
         if case is None:
             raise HTTPException(status_code=404, detail="Case not found")
 
-        ev_id = generate_event_id(session, case_id, resync=resync)
-        event = CaseEvent(
-            case_id=case_id,
-            ev_id=ev_id,
+        event = new_case_event(
+            session, case_id,
             event_type=body.event_type,
             description=body.description,
             old_value=body.old_value,
@@ -265,6 +264,9 @@ def add_case_event(
             reason=body.reason,
             actor=body.actor,
             confidence=body.confidence,
+            policy_version=body.policy_version,
+            document_id=body.document_id if body.document_id is not None else case.document_id,
+            resync=resync,
         )
         session.add(event)
         session.commit()
@@ -418,6 +420,8 @@ def sync_export(
                                     "reason": e.reason,
                                     "actor": e.actor,
                                     "confidence": e.confidence,
+                                    "policy_version": e.policy_version,
+                                    "document_id": e.document_id,
                                     "created_at": e.created_at.isoformat(),
                                 }
                                 for e in c.events

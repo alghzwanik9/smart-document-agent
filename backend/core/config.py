@@ -12,6 +12,8 @@ DEFAULT_LLM_CHUNK_CHARS = 12000
 DEFAULT_OCR_LANGUAGES = "ara+eng"
 DEFAULT_LEARNING_EXAMPLES = 5
 DEFAULT_LEARNING_MAX_DISTANCE = 0.35
+DEFAULT_DRAFT_PRECEDENTS = 3
+DEFAULT_DRAFT_MAX_DISTANCE = 0.75
 
 
 @dataclass(frozen=True)
@@ -25,10 +27,18 @@ class Settings:
     llm_api_key: str = ""
     llm_timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS
     llm_chunk_chars: int = DEFAULT_LLM_CHUNK_CHARS
+    vlm_model: str = ""                 # a local vision model (Ollama, behind LLM_BASE_URL) for pages Tesseract reads badly
     ocr_languages: str = DEFAULT_OCR_LANGUAGES
     learning_examples: int = DEFAULT_LEARNING_EXAMPLES
     learning_max_distance: float = DEFAULT_LEARNING_MAX_DISTANCE
     table_extraction: bool = True       # read payroll tables by code; off sends every sheet whole to the model
+    draft_precedents: int = DEFAULT_DRAFT_PRECEDENTS            # closed cases a draft may be built from
+    draft_max_distance: float = DEFAULT_DRAFT_MAX_DISTANCE      # farther than this a closed case is not a precedent
+
+    @property
+    def precedents_dir(self) -> Path:
+        """The closed-case index has a folder of its own, apart from the corrections one."""
+        return self.storage_dir / "chroma_precedents"
 
     @property
     def db_url(self) -> str:
@@ -46,6 +56,11 @@ class Settings:
     @property
     def llm_configured(self) -> bool:
         return bool(self.llm_base_url.strip() and self.llm_model.strip())
+
+    @property
+    def vlm_configured(self) -> bool:
+        """The vision model is reached through the same `LLM_BASE_URL` as the text model: nothing else is ever called."""
+        return bool(self.llm_base_url.strip() and self.vlm_model.strip())
 
 
 def _number(env: Mapping[str, str], name: str, default, cast):
@@ -75,8 +90,11 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         llm_api_key=env.get("LLM_API_KEY", "").strip(),
         llm_timeout_seconds=_number(env, "LLM_TIMEOUT_SECONDS", DEFAULT_LLM_TIMEOUT_SECONDS, float),
         llm_chunk_chars=_number(env, "LLM_CHUNK_CHARS", DEFAULT_LLM_CHUNK_CHARS, int),
+        vlm_model=env.get("VLM_MODEL", "").strip(),
         ocr_languages=env.get("OCR_LANGUAGES", "").strip() or DEFAULT_OCR_LANGUAGES,
         learning_examples=_number(env, "LEARNING_EXAMPLES", DEFAULT_LEARNING_EXAMPLES, int),
         learning_max_distance=_number(env, "LEARNING_MAX_DISTANCE", DEFAULT_LEARNING_MAX_DISTANCE, float),
         table_extraction=_flag(env, "TABLE_EXTRACTION", True),
+        draft_precedents=_number(env, "DRAFT_PRECEDENTS", DEFAULT_DRAFT_PRECEDENTS, int),
+        draft_max_distance=_number(env, "DRAFT_MAX_DISTANCE", DEFAULT_DRAFT_MAX_DISTANCE, float),
     )

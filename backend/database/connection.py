@@ -52,6 +52,30 @@ class Database:
                     conn.execute(text("ALTER TABLE case_events ADD COLUMN actor TEXT NOT NULL DEFAULT 'human'"))
                 if "confidence" not in event_cols:
                     conn.execute(text("ALTER TABLE case_events ADD COLUMN confidence REAL"))
+                if "policy_version" not in event_cols:
+                    conn.execute(text("ALTER TABLE case_events ADD COLUMN policy_version TEXT"))
+                if "document_id" not in event_cols:
+                    conn.execute(text(
+                        "ALTER TABLE case_events ADD COLUMN document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL"
+                    ))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_case_events_document_id ON case_events (document_id)"))
+
+        if inspector.has_table("documents"):
+            doc_cols = {col["name"] for col in inspector.get_columns("documents")}
+            with self.engine.begin() as conn:
+                if "file_sha256" not in doc_cols:
+                    conn.execute(text("ALTER TABLE documents ADD COLUMN file_sha256 TEXT"))
+                if "ocr_confidence" not in doc_cols:
+                    conn.execute(text("ALTER TABLE documents ADD COLUMN ocr_confidence REAL"))
+                if "review_flag" not in doc_cols:
+                    conn.execute(text("ALTER TABLE documents ADD COLUMN review_flag BOOLEAN NOT NULL DEFAULT 0"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_documents_file_sha256 ON documents (file_sha256)"))
+
+        if inspector.has_table("document_intake_drafts"):
+            draft_cols = {col["name"] for col in inspector.get_columns("document_intake_drafts")}
+            if "policy_json" not in draft_cols:
+                with self.engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE document_intake_drafts ADD COLUMN policy_json TEXT"))
 
         if inspector.has_table("feedback_loop"):
             fb_cols = {col["name"] for col in inspector.get_columns("feedback_loop")}

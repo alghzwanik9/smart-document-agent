@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫", "01234567890123456789.")
 _THOUSANDS = str.maketrans("", "", ",  ٬")
@@ -105,6 +105,9 @@ class DocumentOut(BaseModel):
     upload_date: datetime
     status: str
     error_message: str | None = None
+    file_sha256: str | None = None
+    ocr_confidence: float | None = None
+    review_flag: bool = False
 
 
 class DocumentPage(BaseModel):
@@ -117,6 +120,7 @@ class DocumentPage(BaseModel):
 class UploadAccepted(BaseModel):
     document_id: int
     status: str
+    duplicate: bool = False     # True: the same bytes were uploaded before and `document_id` is that earlier document
 
 
 class FieldCorrection(BaseModel):
@@ -203,6 +207,8 @@ class CaseEventCreateRequest(BaseModel):
     reason: str | None = None
     actor: ActorType = "human"
     confidence: float | None = None
+    policy_version: str | None = None
+    document_id: int | None = None
 
 
 class CaseEventOut(BaseModel):
@@ -218,6 +224,8 @@ class CaseEventOut(BaseModel):
     reason: str | None = None
     actor: str = "human"
     confidence: float | None = None
+    policy_version: str | None = None
+    document_id: int | None = None
     created_at: datetime
 
 
@@ -251,6 +259,7 @@ class CaseCreateRequest(BaseModel):
     initial_event_description: str | None = None
     actor: ActorType = "human"
     confidence: float | None = None
+    policy_version: str | None = None       # the version of the policy gate that decided; the current one when omitted
 
 
 class CaseOut(BaseModel):
@@ -306,6 +315,46 @@ class IntakeEvaluationResult(BaseModel):
     person: PersonOut | None = None
     similar_cases: list[SimilarCaseSummary] = Field(default_factory=list)
     reason: str
+
+
+class PolicyDecision(BaseModel):
+    """What the policy gate decided about an intake: register it by itself or send it to a person."""
+
+    path: Literal["auto_register", "human_review"]
+    policy_version: str
+    reasons: list[str] = Field(default_factory=list)
+    recommended_action: Literal["auto_commit", "link_existing", "open_new_case", "request_correction"]
+
+
+DraftAction = Literal["link_existing", "open_new_case", "request_correction"]
+
+
+class DraftGenerateRequest(BaseModel):
+    """What a draft is asked for: one open case (a P1 SLA alert, say) or one document's intake draft (a Yellow Path)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    case_id: str | None = Field(default=None, min_length=1, max_length=64)
+    document_id: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "DraftGenerateRequest":
+        if (self.case_id is None) == (self.document_id is None):
+            raise ValueError("give exactly one of case_id and document_id")
+        return self
+
+
+class DraftResponseOut(BaseModel):
+    """A draft for a person to review. Nothing here has been done: the recommended action is a suggestion, and every id in
+    `cited_case_ids` is a closed case the precedent index returned for this request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    review_brief_ar: str = Field(min_length=1)
+    draft_response_ar: str = Field(min_length=1)
+    recommended_action: DraftAction
+    cited_case_ids: list[str] = Field(default_factory=list)
+    policy_version: str
 
 
 class YahyaHierarchyOut(BaseModel):
@@ -378,6 +427,18 @@ class IntakeDraftExtraction(BaseModel):
         return value
 
 
+VLM_MAX_TEXT_CHARS = 60000
+
+
+class VlmPageText(BaseModel):
+    """What the vision model must return for one page: its text and nothing else. Strict, so a reply with a different
+    shape, an extra key or a non-string text is refused instead of being coerced into something the page never said."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    text: str = Field(max_length=VLM_MAX_TEXT_CHARS)
+
+
 class DocumentIntakeDraftOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -393,5 +454,6 @@ class DocumentIntakeDraftOut(BaseModel):
     confidence: float | None = None
     auto_intake: bool = False
     evaluation: IntakeEvaluationResult | None = None
+    policy: PolicyDecision | None = None
     created_at: datetime
 

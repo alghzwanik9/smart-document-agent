@@ -29,6 +29,9 @@ class Document(Base):
     upload_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="pending", index=True)
     error_message: Mapped[str | None] = mapped_column(Text)
+    file_sha256: Mapped[str | None] = mapped_column(Text, index=True)
+    ocr_confidence: Mapped[float | None] = mapped_column()      # lowest Tesseract confidence among scanned pages; None if none
+    review_flag: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)   # a person must look at it first
 
     fields: Mapped[list["ExtractedField"]] = relationship(
         back_populates="document", cascade="all, delete-orphan", passive_deletes=True,
@@ -109,6 +112,7 @@ class DocumentIntakeDraft(Base):
     confidence: Mapped[float | None] = mapped_column(nullable=True)
     auto_intake: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     evaluation_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    policy_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
 
     document: Mapped[Document] = relationship(back_populates="intake_draft")
@@ -217,6 +221,10 @@ class CaseEvent(Base):
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     actor: Mapped[str] = mapped_column(Text, nullable=False, default="human")
     confidence: Mapped[float | None] = mapped_column(nullable=True)
+    policy_version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    document_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
 
     case: Mapped[CaseRecord] = relationship(back_populates="events")

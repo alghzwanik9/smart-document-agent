@@ -9,7 +9,7 @@ from typing import Any
 import pdfplumber
 import pymupdf
 
-from document_processing import OcrPage, ParsedDocument, ProcessingError
+from document_processing import OcrPage, ParsedDocument, ProcessingError, ScannedPage, ocr_result
 
 MIN_TEXT_CHARS = 20     # a page with less text than this is an image of a page
 OCR_DPI = 200
@@ -17,7 +17,7 @@ OCR_DPI = 200
 
 def parse_pdf(path: Path, ocr_page: OcrPage | None = None) -> ParsedDocument:
     parts: list[str] = []
-    scanned = 0
+    scanned_pages: list[ScannedPage] = []
     try:
         with pymupdf.open(path) as pdf, pdfplumber.open(path) as plumber:
             for number, (page, table_page) in enumerate(zip(pdf, plumber.pages), start=1):
@@ -26,8 +26,9 @@ def parse_pdf(path: Path, ocr_page: OcrPage | None = None) -> ParsedDocument:
                 if len(text) < MIN_TEXT_CHARS:
                     if ocr_page is None:
                         raise ProcessingError(f"Page {number} is a scan and no OCR is available")
-                    text = ocr_page(page.get_pixmap(dpi=OCR_DPI).tobytes("png"))
-                    scanned += 1
+                    read = ocr_result(ocr_page(page.get_pixmap(dpi=OCR_DPI).tobytes("png")))
+                    text = read.text
+                    scanned_pages.append(ScannedPage(number, read.text, read.confidence, read.source))
                 else:
                     tables = _tables_as_text(table_page)
                 parts.append(f"--- page {number} ---\n{text}" + (f"\n{tables}" if tables else ""))
@@ -36,7 +37,8 @@ def parse_pdf(path: Path, ocr_page: OcrPage | None = None) -> ParsedDocument:
         raise
     except Exception as exc:    # a corrupt, encrypted or truncated file: the message never carries its content
         raise ProcessingError(f"The PDF could not be read ({type(exc).__name__})") from exc
-    return ParsedDocument(text="\n".join(parts), pages=pages, ocr_pages=scanned)
+    return ParsedDocument(text="\n".join(parts), pages=pages, ocr_pages=len(scanned_pages),
+                          scanned_pages=scanned_pages)
 
 
 def plain_letters(text: str) -> str:

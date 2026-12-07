@@ -35,6 +35,7 @@ from database.models import (
     RELATION_TYPES,
     normalize_arabic,
 )
+from services.policy_gate import POLICY_VERSION
 
 
 def validate_case_status(status: str) -> bool:
@@ -206,6 +207,38 @@ def generate_event_id(session: Session, case_id: str, *, resync: bool = False) -
     scope = f"EV:{case_id}"
     seq = _next_sequence(session, scope, lambda: _max_event_seq(session, case_id), resync=resync)
     return f"EV-{seq:03d}"
+
+
+def new_case_event(
+    session: Session,
+    case_id: str,
+    *,
+    event_type: str,
+    description: str,
+    actor: str,
+    document_id: int | None,
+    resync: bool = False,
+    policy_version: str | None = None,
+    old_value: str | None = None,
+    new_value: str | None = None,
+    reason: str | None = None,
+    confidence: float | None = None,
+) -> CaseEvent:
+    """The one way an EV-xxx event is built: it always carries its actor, the document it came from and the policy
+    version in force (the current one unless the caller names another)."""
+    return CaseEvent(
+        case_id=case_id,
+        ev_id=generate_event_id(session, case_id, resync=resync),
+        event_type=event_type,
+        description=description,
+        old_value=old_value,
+        new_value=new_value,
+        reason=reason,
+        actor=actor,
+        confidence=confidence,
+        policy_version=policy_version or POLICY_VERSION,
+        document_id=document_id,
+    )
 
 
 _ARABIC_AMBIGUOUS_CHARS = frozenset("اأإآٱهةيى")

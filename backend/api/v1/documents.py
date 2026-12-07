@@ -2,27 +2,39 @@
 (each correction is also recorded as a learning example), export with the corrections, delete."""
 from __future__ import annotations
 
+import functools
+import hashlib
 import json
 import logging
 import re
 import uuid
+from collections import defaultdict
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Sequence
 from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, UploadFile
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from core.schemas import (DocumentIntakeDraftOut, DocumentOut, DocumentPage, ExtractedFieldOut, FieldCorrection,
-                          IntakeDraftExtraction, IntakeEvaluationRequest, IntakeEvaluationResult, UploadAccepted,
-                          format_amount, parse_amount)
+                          IntakeDraftExtraction, IntakeEvaluationRequest, IntakeEvaluationResult, PayrollRecord,
+                          PolicyDecision, UploadAccepted, ValidationWarning, format_amount, parse_amount)
 from core.security import UploadRejected, require_api_key, safe_filename, validate_upload
-from database.models import CaseEvent, CaseRecord, Document, DocumentIntakeDraft, ExtractedField
+from database.models import CaseRecord, Document, DocumentIntakeDraft, ExtractedField
 from document_processing import ProcessingError, parse_document
 from document_processing.exporter import ExportError, export_document
-from document_processing.llm_extractor import NUMERIC_FIELDS
-from services.intake_matcher import evaluate_intake, generate_event_id
+from document_processing.llm_extractor import NUMERIC_FIELDS, cap_by_ocr
+from document_processing.table_extractor import run_deterministic_quality_checks
+from services.intake_matcher import evaluate_intake, new_case_event
+from services.policy_gate import evaluate_policy_gate, needs_ocr_review
+
+# A document in one of these states already stands for its bytes; a failed one may be uploaded again.
+_DEDUP_STATUSES = ("pending", "processing", "completed")
+
+# Payroll sheets are the PAY domain: their corrections are recorded under it and only it is offered back to the model.
+EXTRACTION_DOMAIN = "PAY"
 
 log = logging.getLogger("api.documents")
 
@@ -66,13 +78,31 @@ def _build_payroll_intake_draft(document: Document, drafts) -> IntakeDraftExtrac
     )
 
 
+def _payroll_warnings(drafts) -> list[ValidationWarning]:
+    """The deterministic quality checks over the records the drafts describe (the extractor hands back fields only)."""
+    by_record: dict[int, dict[str, str]] = defaultdict(dict)
+    for d in drafts:
+        by_record[d.record_index][d.field_name] = d.value
+    records: list[PayrollRecord] = []
+    warnings: list[ValidationWarning] = []
+    for index, values in sorted(by_record.items()):
+        try:
+            records.append(PayrollRecord(**values))
+        except (ValidationError, ValueError):
+            warnings.append(ValidationWarning(warning_type="unreadable_record", record_index=index,
+                                              message="The record has a value that could not be read"))
+    return warnings + run_deterministic_quality_checks(records)
+
+
 def _save_intake_draft(
     session: Session,
     document: Document,
     intake_draft: IntakeDraftExtraction,
     auto_intake: bool,
+    payroll_warnings: Sequence = (),
 ) -> None:
     evaluation_json: str | None = None
+    policy_json: str | None = None
     if auto_intake:
         eval_req = IntakeEvaluationRequest(
             employee_number=intake_draft.employee_number,
@@ -87,6 +117,10 @@ def _save_intake_draft(
         )
         eval_result = evaluate_intake(session, eval_req)
         evaluation_json = json.dumps(eval_result.model_dump(mode="json"), ensure_ascii=False)
+        policy = evaluate_policy_gate(eval_result, intake_draft.confidence, payroll_warnings,
+                                      intake_draft.domain, intake_draft.monetary_amount,
+                                      ocr_confidence=document.ocr_confidence)
+        policy_json = policy.model_dump_json()
 
     session.add(
         DocumentIntakeDraft(
@@ -102,6 +136,7 @@ def _save_intake_draft(
             confidence=intake_draft.confidence,
             auto_intake=auto_intake,
             evaluation_json=evaluation_json,
+            policy_json=policy_json,
         )
     )
 
@@ -120,7 +155,12 @@ def process_document(state, document_id: int, auto_intake: bool = False) -> None
             if path is None or not path.is_file():
                 raise ProcessingError("The stored file is missing")
             parsed = parse_document(path, document.file_type, state.ocr_page)
-            drafts = state.extractor.extract(parsed.text, state.learning.examples_for, state.layouts)
+            document.ocr_confidence = parsed.ocr_confidence                 # None for anything that was not scanned
+            document.review_flag = needs_ocr_review(parsed.ocr_confidence)
+            # Payroll extraction only learns from payroll corrections: the examples are filtered by domain in the index.
+            examples_for = functools.partial(state.learning.examples_for, domain=EXTRACTION_DOMAIN)
+            drafts = cap_by_ocr(state.extractor.extract(parsed.text, examples_for, state.layouts),
+                                parsed.scanned_pages)
             if drafts:
                 session.add_all(
                     ExtractedField(
@@ -131,7 +171,8 @@ def process_document(state, document_id: int, auto_intake: bool = False) -> None
                     for draft in drafts
                 )
                 if auto_intake:
-                    _save_intake_draft(session, document, _build_payroll_intake_draft(document, drafts), True)
+                    _save_intake_draft(session, document, _build_payroll_intake_draft(document, drafts), True,
+                                       _payroll_warnings(drafts))
             else:
                 extract_intake_fn = getattr(state.extractor, "extract_intake_draft", None)
                 intake_draft = extract_intake_fn(parsed.text) if callable(extract_intake_fn) else None
@@ -145,6 +186,8 @@ def process_document(state, document_id: int, auto_intake: bool = False) -> None
                 ])
                 if not has_data:
                     raise ProcessingError("No payroll record was found in the document")
+                if parsed.ocr_confidence is not None and intake_draft.confidence is not None:
+                    intake_draft.confidence = min(intake_draft.confidence, parsed.ocr_confidence)
                 _save_intake_draft(session, document, intake_draft, auto_intake)
             document.status, document.error_message = "completed", None
         except ProcessingError as exc:
@@ -170,7 +213,7 @@ def _mark_failed(session: Session, document_id: int, message: str) -> None:
 
 # ---------------------------------------------------------------------- endpoints
 @router.post("/documents/upload", status_code=202, response_model=UploadAccepted)
-def upload_document(request: Request, background: BackgroundTasks, file: UploadFile,
+def upload_document(request: Request, response: Response, background: BackgroundTasks, file: UploadFile,
                     auto_intake: bool = Query(False),
                     session: Session = Depends(get_session)) -> UploadAccepted:
     settings = request.app.state.settings
@@ -180,12 +223,22 @@ def upload_document(request: Request, background: BackgroundTasks, file: UploadF
     except UploadRejected as rejected:
         raise HTTPException(status_code=rejected.status_code, detail=rejected.message) from rejected
 
+    file_sha256 = hashlib.sha256(data).hexdigest()
+    earlier = session.scalar(
+        select(Document).where(Document.file_sha256 == file_sha256, Document.status.in_(_DEDUP_STATUSES))
+        .order_by(Document.id).limit(1)
+    )
+    if earlier is not None:      # the same bytes again: link to the document that already stands for them
+        response.status_code = 200
+        return UploadAccepted(document_id=earlier.id, status=earlier.status, duplicate=True)
+
     stored_name = f"{uuid.uuid4().hex}{extension}"
     stored = settings.storage_dir / stored_name
     stored.write_bytes(data)
     try:
         document = Document(filename=safe_filename(file.filename), file_type=file_type,
-                            file_size=len(data), stored_path=stored_name, status="pending")
+                            file_size=len(data), stored_path=stored_name, status="pending",
+                            file_sha256=file_sha256)
         session.add(document)
         session.commit()
     except Exception:
@@ -227,6 +280,7 @@ def get_intake_draft(document_id: int, session: Session = Depends(get_session)) 
         if draft.evaluation_json
         else None
     )
+    policy = PolicyDecision.model_validate_json(draft.policy_json) if draft.policy_json else None
     return DocumentIntakeDraftOut(
         document_id=draft.document_id,
         domain=draft.domain,
@@ -240,6 +294,7 @@ def get_intake_draft(document_id: int, session: Session = Depends(get_session)) 
         confidence=draft.confidence,
         auto_intake=draft.auto_intake,
         evaluation=evaluation,
+        policy=policy,
         created_at=draft.created_at,
     )
 
@@ -267,22 +322,21 @@ def correct_field(document_id: int, field_id: int, body: FieldCorrection, reques
     else:
         field.corrected_value, field.is_corrected = value, True
         doc = field.document
-        doc_domain = doc.intake_draft.domain if doc and doc.intake_draft else "PAY"
+        doc_domain = doc.intake_draft.domain if doc and doc.intake_draft else EXTRACTION_DOMAIN
         learning.record(session, field, verified=True, domain=doc_domain)
 
     # Rule 7 Append-Only Audit Trail: link to CaseRecord if document is associated with any case
     linked_cases = session.scalars(select(CaseRecord).where(CaseRecord.document_id == document_id)).all()
     for case in linked_cases:
-        ev_id = generate_event_id(session, case.case_id)
-        session.add(CaseEvent(
-            case_id=case.case_id,
-            ev_id=ev_id,
+        session.add(new_case_event(
+            session, case.case_id,
             event_type="FIELD_UPDATE",
             description=f"Updated extracted field '{field.field_name}'",
             old_value=str(old_val) if old_val is not None else None,
             new_value=str(value) if value is not None else None,
             reason=body.reason or "Document field correction",
             actor="human",
+            document_id=document_id,
         ))
 
     session.commit()

@@ -15,6 +15,12 @@ ROWS = [
 ]
 
 
+def variant_rows(n: int) -> list[tuple]:
+    """The standard sheet plus one more employee: the same kind of file but different bytes, so uploading it after
+    the standard one is not a duplicate upload."""
+    return [*ROWS, (f"Extra {n}", f"E9{n:02d}", 1000, 0, 0, 1000)]
+
+
 def xlsx_bytes(rows=ROWS) -> bytes:
     workbook = openpyxl.Workbook()
     sheet = workbook.active

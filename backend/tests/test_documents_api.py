@@ -138,7 +138,8 @@ def test_a_failed_document_can_be_uploaded_again(client, extractor):
 
 # ---------------------------------------------------------------------- list, details, delete
 def test_the_list_is_paged_newest_first(client):
-    ids = [upload(client, f"d{n}.csv", samples.csv_bytes()).json()["document_id"] for n in range(5)]
+    ids = [upload(client, f"d{n}.csv", samples.csv_bytes(samples.variant_rows(n))).json()["document_id"]
+           for n in range(5)]
     page = client.get("/documents", params={"page": 1, "page_size": 2}, headers=HEADERS).json()
     assert page["total"] == 5 and page["page"] == 1 and page["page_size"] == 2
     assert [d["id"] for d in page["items"]] == [ids[4], ids[3]]
