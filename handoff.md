@@ -15,8 +15,8 @@ Key objectives:
 ---
 
 ## 2) Current State
-- **Branch / commit**: `main`, latest commit `c9aae28` ("rename system to YMG, drop university name, fix RTL collapsed sidebar"), pushed to `https://github.com/alghzwanik9/smart-document-agent.git`. Working tree clean at the time of writing.
-- **Tests**: `cd backend && python -m pytest` gives **276 passed** (run before the final sidebar/URL tweak, which touches only frontend CSS and a page path).
+- **Branch / commit**: `main`. Steps 1-5 are committed locally in four commits (`02953cd` infra, `6c04ba2` backend policy/OCR, `22eaa12` learning/drafts, `cbcc2a9` review UI) on top of `9ce4153`; Step 6 (below) and the docs are committed after them. **Nothing was pushed.** `samples/` (four payroll sample files, csv/docx/pdf/xlsx, for manual tests) is git-ignored. The live Streamlit Cloud site does not have Steps 1-6.
+- **Tests**: `cd backend && python -m pytest` gives **510 passed** (baseline was 276 before Step 1). Streamlit and Node are used by some tests (AppTest, n8n code nodes); Docker and n8n are NOT installed on the dev machine, so the compose networks and the n8n workflow import were never run.
 - **Live site**: `https://smart-document-agent-k9.streamlit.app` (Streamlit Community Cloud, auto-redeploys on push). **Not yet re-checked after the push**; the last screenshots from the live site still showed the old name because the rename had not been pushed yet. If the old name persists after ~10 minutes: Manage app -> Reboot.
 - **Verified locally** (Playwright against `streamlit run streamlit_app.py`): title and sidebar read "نظام YMG" / "نظام YMG للإدارة"; collapsed sidebar no longer overlaps the page; the `>>` toggle reopens it; the governance page loads at `/YMG`.
 - **Secrets**: Streamlit Cloud has `API_KEY` and `TABLE_EXTRACTION = "1"` set (deterministic mode). The key value is deliberately not recorded here. For local runs set `API_KEY` yourself (see `.env.example`).
@@ -53,6 +53,21 @@ Key objectives:
 
 Earlier work (still in place): cloud deployment (`streamlit_app.py`, `packages.txt`, view proxies, `st.secrets` -> env loading), git remote setup, the Arabic security/privacy document, and the hierarchical multi-agent blueprint.
 
+### Steps 1-5 (hardening, all uncommitted; decisions are logged in `blueprint.md` section 17)
+1. **Policy gate + dedup + event stamping**: `backend/services/policy_gate.py` (`POLICY_VERSION = "1.0.0"`; Green only if NO_MATCH, confidence >= 0.95, no payroll warnings, PAY/COR, amount <= 50000, no P1, no OCR doubt; everything else `human_review`). SHA-256 upload dedup (200 + `duplicate: true`). Every `EV-xxx` carries `actor`, `document_id`, `policy_version` via `new_case_event`.
+2. **OCR**: deterministic preprocessing, optional local vision model (`VLM_MODEL` through `LLM_BASE_URL`) for pages under 0.80, `<document>` prompt-injection isolation, field confidence capped by OCR confidence, `ocr_confidence < 0.95` sets `review_flag` and forces `human_review`.
+3. **Verified, domain-scoped learning + closed-case RAG + draft assistant**: Chroma queries filter `verified` and `domain` inside the query; national IDs never reach vectors/logs/prompts (`services/privacy.py`); `closed_cases` collection (`feedback_loop/case_precedents.py`, `services/precedents.py`); `POST /drafts/generate` (`agents/draft_assistant.py`, `api/v1/drafts.py`) is read-only (session blocked from flushing), action chosen by rule, citations filtered to retrieved precedents, template fallback without the model.
+4. **Thin n8n + air-gap**: workflows only trigger and route on `PolicyDecision.path`; `yahya_internal` network is `internal: true`, `ollama` and `backend` have no egress and no published port; `docker-compose.setup.yml` opens egress once for `ollama pull` and publishes the backend on 127.0.0.1:8000 for debugging; embedding model baked into the backend image; telemetry off.
+5. **Human review UI**: `frontend/components/review_panel.py`, new SLA tab, `generate_draft` / `approve_draft` in `api_client.py`; approvals are append-only events with `actor="human"` and `policy_version`.
+
+---
+
+### Step 6 (decisions of 2026-12-07, logged in `blueprint.md` section 17)
+1. **Close endpoint**: `POST /yahya/cases/{id}/close` (`{reason, actor, document_id?}`) sets `CLS` + `close_reason`, appends a stamped `STATUS_CHANGE` event and indexes the case into `closed_cases` at once (an index failure never undoes the close). Already closed gives 409.
+2. **Backfill**: `CorrectionStore.backfill_domain("PAY")`, run once by hand with `cd backend && python -m feedback_loop.backfill_domain [DOMAIN]` (not at startup). Run it on any existing `storage/chroma` before relying on learning.
+3. **Request correction without a case**: opens a case in `WAI` from the intake (`CaseCreateRequest.status` accepts only `NEW`/`WAI`). The old manual "Commit Case" form is hidden whenever the review panel shows.
+4. **Policy 1.1.0**: extraction confidence gate lowered 0.95 -> **0.90** (`CONFIDENCE_MIN`); OCR doubt keeps its own 0.95 (`OCR_CONFIDENCE_MIN`); `payroll_warnings == 0` unchanged. Pages re-read by the vision model set `review_flag` and the reason `ocr:vlm_reread`, so they always go to `human_review`.
+
 ---
 
 ## 5) Failed Attempts
@@ -74,3 +89,16 @@ Earlier work (still in place): cloud deployment (`streamlit_app.py`, `packages.t
 5. **End-to-end validation with real files** to calibrate extraction accuracy, fuzzy header thresholds and statutory deadline calculations.
 6. **Multi-agent layer**: define the Executive Orchestrator, Intake Triage, Audit Compliance and Drafting/Reporting agents, with a persisted workflow graph and human approval checkpoints.
 7. **Agent trace UI** in Streamlit: step-by-step progress, extracted evidence and one-click approval.
+
+---
+
+## 7) Open items
+Resolved on 2026-12-07 (see Step 6): payroll confidence vs gate (gate now 0.90), vision-model pages (always reviewed), `samples/` (git-ignored), request correction without a case (opens `WAI`), hiding the old commit button, the close endpoint, backfill of old corrections, committing Steps 1-5.
+
+1. **Not pushed, not deployed**: decide when to push; the live Streamlit Cloud app cannot reach the air-gapped stack anyway.
+2. **Tesseract, the local LLM/VLM, Docker and n8n were never run for real** (not installed locally). OCR thresholds, the 0.90 gate and the VLM review rule are untested on real scans and need calibration with real documents.
+3. **Close endpoint has no UI and no reopen path**: add a "close case" action in the case view, and decide whether a closed case may be reopened (it would then leave the precedent index on the next sync).
+4. **Human-review queue** is only the n8n execution output; no queue store or local notifier exists.
+5. **Precedent distance threshold** (`DRAFT_MAX_DISTANCE=0.75`) was a guess; a payroll sheet matched a housing-allowance case in the live check. Calibrate with real cases.
+6. **Backfill must be run once** on any existing Chroma store (command in Step 6).
+7. **Routes still named `/yahya`** and related internal identifiers (see section 2) were left on purpose.
