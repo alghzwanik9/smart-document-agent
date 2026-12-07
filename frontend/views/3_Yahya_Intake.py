@@ -3,12 +3,14 @@ Domain layer:
 1. Intake & Prioritization evaluation (NO_MATCH, SIMILAR_FOUND, SAME_PERSON_NEW_TOPIC).
 2. Hierarchy Search (PER -> CASE -> EV).
 3. Append-only Sync & Audit Export (Markdown & JSON).
+4. Human review of Yellow Path intakes and P1 SLA alerts: a draft to read, then an explicit human approval.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
 import streamlit as st
 
+from components.review_panel import render_review_panel
 from utils import strings
 from utils.api_client import ApiClient, ApiError, Unreachable, shared_client
 from utils.rtl import inject_rtl
@@ -16,11 +18,77 @@ from utils.rtl import inject_rtl
 inject_rtl()
 
 
+def _case_body(res: dict, payload: dict, priority: str) -> dict:
+    """What a case is registered from: the evaluated intake, under the person the evaluation found (if any)."""
+    return {
+        "per_id": res["person"]["per_id"] if res.get("person") else None,
+        "employee_number": payload.get("employee_number"),
+        "full_name": payload.get("full_name"),
+        "national_id": payload.get("national_id"),
+        "subject": payload["subject"],
+        "domain": payload["domain"],
+        "priority": priority,
+        "statutory_deadline": payload.get("statutory_deadline"),
+        "reference_number": payload.get("reference_number"),
+        "monetary_amount": payload.get("monetary_amount"),
+        "document_id": payload.get("document_id"),
+    }
+
+
+def _render_intake_review(client: ApiClient, res: dict, payload: dict, priority: str) -> None:
+    """The review panel for a document that did not go the green path (or has no policy decision at all)."""
+    document_id = payload.get("document_id")
+    draft = st.session_state.get("_loaded_intake_draft")
+    if not document_id or not draft or st.session_state.get("_loaded_intake_doc_id") != document_id:
+        return
+    policy = draft.get("policy")
+    if policy and policy.get("path") == "auto_register":
+        return
+    render_review_panel(
+        client,
+        key=f"review-doc-{document_id}",
+        request={"document_id": document_id},
+        policy=policy,
+        targets=[{"case_id": c["case_id"], "subject": c["subject"]} for c in res.get("similar_cases", [])],
+        intake=_case_body(res, payload, priority),
+        document_id=document_id,
+    )
+
+
+def _render_sla_alerts(client: ApiClient) -> None:
+    st.subheader(strings.SLA_TITLE)
+    st.caption(strings.SLA_CAPTION)
+    max_days = st.slider(strings.SLA_MAX_DAYS, min_value=0, max_value=10, value=2, key="sla_max_days")
+    try:
+        alerts = client.get_sla_alerts(max_days)
+    except (Unreachable, ApiError) as err:
+        st.error(strings.SLA_ALERT_FAILED.format(reason=err))
+        return
+    if not alerts:
+        st.info(strings.SLA_EMPTY)
+        return
+    for alert in alerts:
+        days = alert.get("business_days_remaining")
+        title = strings.SLA_ALERT_LINE.format(case_id=alert["case_id"], subject=alert["subject"],
+                                              days=days if days is not None else strings.SLA_ALERT_NO_DEADLINE)
+        with st.expander(title, expanded=alert.get("computed_priority") == "P1"):
+            info = st.columns(4)
+            info[0].metric(strings.SLA_PERSON, alert.get("person_name") or alert["per_id"])
+            info[1].metric(strings.SLA_STATUS, strings.CASE_STATUS_LABELS.get(alert["status"], alert["status"]))
+            info[2].metric(strings.SLA_DEADLINE, (alert.get("statutory_deadline") or "-")[:10])
+            info[3].metric(strings.SLA_PRIORITY, alert["computed_priority"])
+            if alert.get("computed_priority") == "P1":
+                render_review_panel(client, key=f"review-case-{alert['case_id']}", request={"case_id": alert["case_id"]},
+                                    case_id=alert["case_id"])
+            else:
+                st.caption(strings.SLA_NOT_P1)
+
+
 def render_yahya_view(client: ApiClient) -> None:
     st.title(strings.YAHYA_TITLE)
     st.caption(strings.YAHYA_CAPTION)
 
-    tabs = st.tabs([strings.TAB_INTAKE, strings.TAB_SEARCH, strings.TAB_EXPORT])
+    tabs = st.tabs([strings.TAB_INTAKE, strings.TAB_SLA, strings.TAB_SEARCH, strings.TAB_EXPORT])
 
     # ------------------------------------------------------------------ Tab 1: Intake & Evaluation
     with tabs[0]:
@@ -195,6 +263,8 @@ def render_yahya_view(client: ApiClient) -> None:
                         if sc.get("last_event"):
                             st.write(f"- **آخر إجراء مسجل**: {sc['last_event']}")
 
+            _render_intake_review(client, res, payload, prio)
+
             st.divider()
             # Commit Case Section
             st.subheader("اعتماد وقيد المعاملة")
@@ -216,20 +286,7 @@ def render_yahya_view(client: ApiClient) -> None:
                 )
 
             if st.button("اعتماد وقيد المعاملة رسمياً (Commit Case)", type="primary"):
-                create_body = {
-                    "per_id": res["person"]["per_id"] if res.get("person") else None,
-                    "employee_number": payload.get("employee_number"),
-                    "full_name": payload.get("full_name"),
-                    "national_id": payload.get("national_id"),
-                    "subject": payload["subject"],
-                    "domain": payload["domain"],
-                    "priority": final_prio,
-                    "statutory_deadline": payload.get("statutory_deadline"),
-                    "reference_number": payload.get("reference_number"),
-                    "monetary_amount": payload.get("monetary_amount"),
-                    "document_id": payload.get("document_id"),
-                    "initial_event_description": initial_notes.strip(),
-                }
+                create_body = {**_case_body(res, payload, final_prio), "initial_event_description": initial_notes.strip()}
                 try:
                     new_case = client.create_case(create_body)
                     st.success(
@@ -241,8 +298,12 @@ def render_yahya_view(client: ApiClient) -> None:
                 except (Unreachable, ApiError) as err:
                     st.error(f"تعذّر اعتماد المعاملة: {err}")
 
-    # ------------------------------------------------------------------ Tab 2: Hierarchy Search
+    # ------------------------------------------------------------------ Tab 2: SLA alerts
     with tabs[1]:
+        _render_sla_alerts(client)
+
+    # ------------------------------------------------------------------ Tab 3: Hierarchy Search
+    with tabs[2]:
         st.subheader("البحث الهرمي في ملفات الموظفين والمعاملات")
         st.caption("استعلام شامل عبر الاسم، الرقم الوظيفي، رقم المعاملة، أو رقم المرجع مع عرض التدرج الهرمي (PER ➔ CASE ➔ EV).")
 
@@ -299,8 +360,8 @@ def render_yahya_view(client: ApiClient) -> None:
             except (Unreachable, ApiError) as err:
                 st.error(f"خطأ أثناء البحث: {err}")
 
-    # ------------------------------------------------------------------ Tab 3: Sync & Audit Export
-    with tabs[2]:
+    # ------------------------------------------------------------------ Tab 4: Sync & Audit Export
+    with tabs[3]:
         st.subheader("تصدير سجل المزامنة والتدقيق الشامل")
         st.caption("تصدير السجل الكامل غير القابل للتعديل بصيغة Markdown أو JSON لأغراض التدقيق الرقابي والمزامنة الخارجية.")
 

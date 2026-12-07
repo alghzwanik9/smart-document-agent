@@ -1,0 +1,267 @@
+"""Step 5: the Streamlit human-review panel, driven headless (Streamlit's AppTest) against the real backend app.
+
+The page runs as a user would use it: pick a document, evaluate it, generate the draft, edit it, approve. What lands in
+SQLite is read back to check that only an approval writes, and that it writes as a human.
+"""
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+from streamlit.testing.v1 import AppTest
+
+from core.schemas import IntakeDraftExtraction
+from database.models import CaseEvent, CaseRecord
+from feedback_loop.case_precedents import PrecedentStore
+from services.policy_gate import POLICY_VERSION
+from tests.conftest import API_KEY, HEADERS, TrigramEmbedding
+from tests.test_drafts import closed_case, make_client, new_case, registry
+from tests.test_documents_api import _non_tabular_docx_bytes
+
+ROOT = Path(__file__).resolve().parents[2]
+FRONTEND = ROOT / "frontend"
+VIEW = FRONTEND / "views" / "3_Yahya_Intake.py"
+SUBJECT = "تظلم إداري من قرار نقل"
+EVALUATE = "تقييم المعاملة والتحقق من السوابق"
+
+
+@pytest.fixture
+def precedents(settings) -> PrecedentStore:
+    return PrecedentStore(settings.precedents_dir, TrigramEmbedding())
+
+
+@pytest.fixture
+def ui(settings, precedents, monkeypatch):
+    """(backend client, function that opens the page). The page talks to the backend app in this process."""
+    monkeypatch.syspath_prepend(str(FRONTEND))
+    from utils.api_client import ApiClient
+
+    with make_client(settings, precedents) as client:
+        api = ApiClient("http://testserver", API_KEY, client=client)
+        monkeypatch.setattr("utils.api_client.shared_client", lambda: api)
+        yield client, lambda: AppTest.from_file(str(VIEW), default_timeout=60).run()
+
+
+def upload_letter(client, domain="LEG", subject=SUBJECT, name="فهد العتيبي") -> int:
+    draft = IntakeDraftExtraction(domain=domain, full_name=name, subject=subject, confidence=0.99)
+    client.app.state.extractor.drafts, client.app.state.extractor.intake_draft = [], draft
+    reply = client.post("/documents/upload", params={"auto_intake": True},
+                        files={"file": (f"{subject}.docx", _non_tabular_docx_bytes(subject))}, headers=HEADERS)
+    return reply.json()["document_id"]
+
+
+def evaluated(open_page) -> AppTest:
+    """The page with the first document chosen and evaluated."""
+    page = open_page()
+    page.checkbox[0].check().run()
+    next(b for b in page.button if b.label == EVALUATE).click().run()
+    assert not page.exception, page.exception
+    return page
+
+
+def texts(page: AppTest) -> str:
+    return "\n".join(m.value for m in [*page.markdown, *page.caption, *page.info, *page.warning, *page.success, *page.error])
+
+
+def press(page: AppTest, key: str) -> AppTest:
+    page.button(key=key).click().run()
+    assert not page.exception, page.exception
+    return page
+
+
+def events_of(client, case_id) -> list[CaseEvent]:
+    with client.app.state.db.session() as session:
+        return list(session.scalars(select(CaseEvent).where(CaseEvent.case_id == case_id).order_by(CaseEvent.id)))
+
+
+# ---------------------------------------------------------------------- the panel appears for a Yellow Path document
+def test_a_reviewed_document_shows_why_the_policy_version_and_no_draft_yet(ui):
+    client, open_page = ui
+    document_id = upload_letter(client)
+    page = evaluated(open_page)
+    body = texts(page)
+    assert "مراجعة بشرية مطلوبة" in [s.value for s in page.subheader]
+    assert "نطاق قانوني: يُراجَع دائماً" in body and f"نسخة السياسة: {POLICY_VERSION}" in body
+    assert "ولّد المسودة أولاً" in body
+    assert page.button(key=f"review-doc-{document_id}:generate").label == "توليد مسودة"
+    assert not [b for b in page.button if ":approve:" in (b.key or "")]        # nothing can be approved before a draft
+
+
+def test_a_green_document_gets_no_review_panel(ui):
+    client, open_page = ui
+    document_id = upload_letter(client, domain="COR", subject="إفادة بتسلّم مستند")
+    policy = client.get(f"/documents/{document_id}/intake-draft", headers=HEADERS).json()["policy"]
+    page = evaluated(open_page)
+    assert policy["path"] == "auto_register" and "مراجعة بشرية مطلوبة" not in [s.value for s in page.subheader]
+
+
+# ---------------------------------------------------------------------- the draft: shown, editable, never written
+def test_generating_a_draft_shows_it_and_writes_nothing(ui):
+    client, open_page = ui
+    closed_case(client, SUBJECT, "حُفظ التظلم بعد التحقق", "LEG")
+    document_id = upload_letter(client)
+    before = registry(client)
+    page = evaluated(open_page)
+    press(page, f"review-doc-{document_id}:generate")
+    body = texts(page)
+    assert "ملخص المراجعة" in body and "الإجراء المقترح" in body and "LEG-" in body
+    reply = page.text_area(key=f"review-doc-{document_id}:reply")
+    assert reply.value.startswith("السلام عليكم") and "مسودة" in reply.value
+    assert page.button(key=f"review-doc-{document_id}:generate").label == "تحديث المسودة"
+    assert registry(client) == before
+
+
+def test_the_reply_can_be_edited_and_a_refresh_brings_back_the_generated_text(ui):
+    client, open_page = ui
+    document_id = upload_letter(client)
+    page = evaluated(open_page)
+    press(page, f"review-doc-{document_id}:generate")
+    generated = page.text_area(key=f"review-doc-{document_id}:reply").value
+    page.text_area(key=f"review-doc-{document_id}:reply").set_value("نصي المعدّل").run()
+    assert page.text_area(key=f"review-doc-{document_id}:reply").value == "نصي المعدّل"
+    press(page, f"review-doc-{document_id}:generate")
+    assert page.text_area(key=f"review-doc-{document_id}:reply").value == generated
+
+
+# ---------------------------------------------------------------------- approval: a human act, appended, stamped
+def test_approving_a_new_case_registers_it_as_a_human_with_the_policy_version(ui):
+    client, open_page = ui
+    document_id = upload_letter(client)
+    page = evaluated(open_page)
+    press(page, f"review-doc-{document_id}:generate")
+    assert page.button(key=f"review-doc-{document_id}:approve:open_new_case").label == "اعتماد وقيد معاملة جديدة"
+    press(page, f"review-doc-{document_id}:approve:open_new_case")
+    assert "قُيِّدت المعاملة LEG-" in texts(page)
+    cases = registry(client)["cases"]
+    assert len(cases) == 1
+    event = events_of(client, cases[0][0])[0]
+    assert (event.ev_id, event.actor, event.policy_version, event.document_id) == ("EV-001", "human", POLICY_VERSION, document_id)
+    assert event.description == "اعتماد بشري: قيد معاملة جديدة بعد المراجعة"
+    assert not [b for b in page.button if ":approve:" in (b.key or "")]          # a second approval is not offered
+
+
+def test_a_document_is_linked_to_an_existing_case_by_an_event_on_it(ui):
+    client, open_page = ui
+    existing = new_case(client, SUBJECT, "LEG")
+    document_id = upload_letter(client, name="موظف تجريبي")
+    page = evaluated(open_page)
+    press(page, f"review-doc-{document_id}:generate")
+    page.text_input(key=f"review-doc-{document_id}:note").set_value("متطابقة مع الدعوى القائمة").run()
+    press(page, f"review-doc-{document_id}:approve:link_existing")
+    events = events_of(client, existing)
+    assert [e.ev_id for e in events] == ["EV-001", "EV-002"]
+    link = events[-1]
+    assert (link.event_type, link.actor, link.policy_version, link.document_id, link.new_value) == \
+        ("REVIEW_LINK", "human", POLICY_VERSION, document_id, "link_existing")
+    assert "ملاحظة: متطابقة مع الدعوى القائمة" in link.reason and "الإجراء المقترح" in link.reason
+    assert len(registry(client)["cases"]) == 1                                     # nothing was opened
+    assert f"EV-002 على المعاملة {existing}" in texts(page)
+
+
+def test_requesting_a_correction_is_an_event_on_the_chosen_case(ui):
+    client, open_page = ui
+    existing = new_case(client, SUBJECT, "LEG")
+    document_id = upload_letter(client, name="موظف تجريبي")
+    page = evaluated(open_page)
+    press(page, f"review-doc-{document_id}:generate")
+    press(page, f"review-doc-{document_id}:approve:request_correction")
+    event = events_of(client, existing)[-1]
+    assert (event.event_type, event.actor, event.policy_version, event.new_value) == \
+        ("REVIEW_CORRECTION", "human", POLICY_VERSION, "request_correction")
+
+
+def test_without_an_existing_case_a_link_or_a_correction_cannot_be_approved(ui):
+    client, open_page = ui
+    document_id = upload_letter(client)
+    page = evaluated(open_page)
+    press(page, f"review-doc-{document_id}:generate")
+    assert page.button(key=f"review-doc-{document_id}:approve:link_existing").disabled
+    assert page.button(key=f"review-doc-{document_id}:approve:request_correction").disabled
+    assert not page.button(key=f"review-doc-{document_id}:approve:open_new_case").disabled
+    assert "لا توجد معاملة قائمة" in texts(page) and registry(client)["events"] == []
+
+
+# ---------------------------------------------------------------------- P1 SLA alerts
+def p1_case(client, subject="صرف مستحقات متأخرة") -> str:
+    return new_case(client, subject, "PAY", deadline="2000-01-03T00:00:00Z")      # long past: P1
+
+
+def test_a_p1_alert_gets_a_panel_and_its_approval_is_an_event_on_the_case(ui):
+    client, open_page = ui
+    precedent = closed_case(client, "صرف مستحقات متأخرة لموظف", "صُرفت بأثر رجعي")
+    case_id = p1_case(client)
+    page = open_page()
+    assert page.button(key=f"review-case-{case_id}:generate").label == "توليد مسودة"
+    assert "تنبيه مهلة نظامية بأولوية قصوى (P1)" in texts(page)
+    before = registry(client)
+    press(page, f"review-case-{case_id}:generate")
+    assert precedent in texts(page) and registry(client) == before
+    assert not page.button(key=f"review-case-{case_id}:approve:link_existing").disabled
+    assert not [b for b in page.button if b.label == "اعتماد وقيد معاملة جديدة"]     # a case that exists is not opened again
+    press(page, f"review-case-{case_id}:approve:link_existing")
+    event = events_of(client, case_id)[-1]
+    assert (event.event_type, event.actor, event.policy_version) == ("REVIEW_LINK", "human", POLICY_VERSION)
+    assert f"المربوطة بـ: {precedent}" in event.reason and f"السوابق: {precedent}" in event.reason
+
+
+def test_a_p1_alert_without_a_precedent_can_only_ask_for_a_correction(ui):
+    client, open_page = ui
+    case_id = p1_case(client)
+    page = open_page()
+    press(page, f"review-case-{case_id}:generate")
+    assert page.button(key=f"review-case-{case_id}:approve:link_existing").disabled
+    press(page, f"review-case-{case_id}:approve:request_correction")
+    assert events_of(client, case_id)[-1].event_type == "REVIEW_CORRECTION"
+
+
+def test_an_alert_that_is_not_p1_is_listed_without_a_panel(ui):
+    client, open_page = ui
+    new_case(client, "موضوع عادي", "PAY", deadline="2099-01-04T00:00:00Z")
+    page = open_page()
+    page.slider(key="sla_max_days").set_value(10).run()
+    assert "لا توجد معاملات مفتوحة" in texts(page) or not [b for b in page.button if b.key and b.key.startswith("review-case-")]
+
+
+def test_a_backend_that_is_down_is_reported_in_arabic_and_the_page_survives(ui, monkeypatch):
+    from utils.api_client import ApiClient, Unreachable
+
+    client, open_page = ui
+    document_id = upload_letter(client)
+    page = evaluated(open_page)
+
+    def down(self, payload):
+        raise Unreachable("http://backend:8000")
+    monkeypatch.setattr(ApiClient, "generate_draft", down)
+    press(page, f"review-doc-{document_id}:generate")
+    assert any("تعذّر توليد المسودة" in e.value for e in page.error)
+    assert [b for b in page.button if b.key == f"review-doc-{document_id}:generate"]       # it can be tried again
+
+
+# ---------------------------------------------------------------------- the text is centralised and unbranded
+FORBIDDEN = re.compile(r"جامعة|الطائف|Taif|University|يحيى|Yahya Intelligent", re.IGNORECASE)
+ARABIC = re.compile(r"[؀-ۿ]")
+
+
+def test_the_titles_are_the_agreed_ones_and_nothing_personal_or_institutional_appears():
+    from utils import strings
+    assert strings.APP_TITLE == "HR Analysis — تحليل الموارد البشرية" and strings.YAHYA_TITLE == "نظام YMG"
+    for path in FRONTEND.rglob("*.py"):
+        if ".venv" in path.parts or "__pycache__" in path.parts:
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert not FORBIDDEN.search(node.value), f"{path.name}: {node.value[:60]}"
+
+
+def test_the_new_panel_keeps_its_arabic_text_in_strings_py():
+    for name in ("components/review_panel.py", "utils/api_client.py"):
+        tree = ast.parse((FRONTEND / name).read_text(encoding="utf-8"))
+        docstrings = {id(n.body[0].value) for n in ast.walk(tree)
+                      if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and n.body
+                      and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant)}
+        literals = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                    and id(n) not in docstrings and ARABIC.search(n.value)]
+        assert literals == [], f"{name} has Arabic text outside strings.py: {literals[:2]}"

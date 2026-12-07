@@ -4,12 +4,33 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import Literal, NotRequired, TypedDict
 from urllib.parse import unquote
 
 import httpx
 
 DEFAULT_API_URL = "http://localhost:8000"
 TIMEOUT_SECONDS = 60.0
+DRAFT_TIMEOUT_SECONDS = 180.0       # a draft may be written by the local model
+
+ReviewAction = Literal["link_existing", "open_new_case", "request_correction"]
+# The event a person's approval leaves on a case; a new case is opened with its ordinary INTAKE event.
+REVIEW_EVENT_TYPES = {"link_existing": "REVIEW_LINK", "request_correction": "REVIEW_CORRECTION"}
+
+
+class DraftRequest(TypedDict):
+    """Exactly one of the two is given: an open case (a P1 alert) or a document with an intake draft (a Yellow Path)."""
+
+    case_id: NotRequired[str]
+    document_id: NotRequired[int]
+
+
+class DraftResponse(TypedDict):
+    review_brief_ar: str
+    draft_response_ar: str
+    recommended_action: ReviewAction
+    cited_case_ids: list[str]
+    policy_version: str
 
 
 class ApiError(Exception):
@@ -117,6 +138,29 @@ class ApiClient:
 
     def add_case_event(self, case_id: str, payload: dict) -> dict:
         return self._request("POST", f"/yahya/cases/{case_id}/events", json=payload).json()
+
+    def generate_draft(self, payload: DraftRequest) -> DraftResponse:
+        """A review brief and a draft reply for a person to read. Nothing is written to the registry."""
+        return self._request("POST", "/api/v1/drafts/generate", json=payload, timeout=DRAFT_TIMEOUT_SECONDS).json()
+
+    def approve_draft(self, action: ReviewAction, *, policy_version: str, description: str, reason: str | None = None,
+                      case_id: str | None = None, intake: dict | None = None, document_id: int | None = None) -> dict:
+        """A person's approval, written to the registry as a human act stamped with the policy version.
+
+        `open_new_case` registers `intake` as a new case (its EV-001 is the record). The other two append one event to
+        `case_id`. Returns the new case or the new event."""
+        stamp = {"actor": "human", "policy_version": policy_version}
+        if action == "open_new_case":
+            if not intake:
+                raise ValueError("open_new_case needs the intake to register")
+            return self.create_case({**intake, **stamp, "document_id": document_id,
+                                     "initial_event_description": description})
+        if action not in REVIEW_EVENT_TYPES:
+            raise ValueError(f"unknown action: {action}")
+        if not case_id:
+            raise ValueError(f"{action} needs the case to record it on")
+        return self.add_case_event(case_id, {**stamp, "event_type": REVIEW_EVENT_TYPES[action], "description": description,
+                                             "new_value": action, "reason": reason, "document_id": document_id})
 
     def search_yahya(self, query: str) -> list[dict]:
         return self._request("GET", "/yahya/search", params={"q": query}).json()

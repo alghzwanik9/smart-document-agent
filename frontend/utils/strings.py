@@ -125,6 +125,7 @@ COLUMN_DOCUMENT = "المستند"
 YAHYA_TITLE = "نظام YMG"
 YAHYA_CAPTION = "بوابة حوكمة وقيد المعاملات، الفرز الذكي والتحقق من سوابق القضايا، والتتبع الهرمي لسجل الموظف."
 TAB_INTAKE = "تقييم وقيد المعاملات"
+TAB_SLA = "تنبيهات المهل النظامية"
 TAB_SEARCH = "البحث الهرمي وسجل المعاملات"
 TAB_EXPORT = "تصدير المزامنة والتدقيق"
 
@@ -147,3 +148,78 @@ CASE_STATUS_LABELS = {
     "HLD": "معلقة",
 }
 
+
+# ---------------------------------------------------------------------- human review & draft approval
+REVIEW_TITLE = "مراجعة بشرية مطلوبة"
+REVIEW_CAPTION = "المسودة اقتراح من النظام فقط. لا يُسجَّل شيء في السجل إلا بعد اعتمادك أنت."
+REVIEW_NO_POLICY = "لا يوجد قرار سياسة محفوظ لهذا المستند، فيُراجَع بشرياً."
+REVIEW_SLA_REASON = "تنبيه مهلة نظامية بأولوية قصوى (P1)"
+REVIEW_POLICY_VERSION = "نسخة السياسة: {version}"
+REVIEW_REASONS_HEADER = "أسباب التحويل للمراجعة"
+POLICY_REASON_LABELS = {
+    "decision:SIMILAR_FOUND": "توجد معاملات مشابهة",
+    "decision:SAME_PERSON_NEW_TOPIC": "موظف مسجل مسبقاً بموضوع جديد",
+    "priority:P1": "أولوية قصوى (P1)",
+    "domain:LEG": "نطاق قانوني: يُراجَع دائماً",
+    "domain:AUD": "نطاق رقابي: يُراجَع دائماً",
+    "amount:over_limit": "المبلغ يتجاوز حد القيد الآلي",
+    "confidence:below_threshold": "ثقة الاستخراج دون العتبة أو غير معروفة",
+    "ocr:below_threshold": "ثقة قراءة المسح الضوئي دون العتبة",
+    "policy:missing": "لا قرار سياسة محفوظ",
+}
+POLICY_REASON_PREFIX_LABELS = {
+    "payroll_warnings": "تحذيرات جودة في بيانات الرواتب ({value})",
+    "domain:unsupported": "نطاق غير مدعوم ({value})",
+}
+REVIEW_GENERATE = "توليد مسودة"
+REVIEW_REFRESH = "تحديث المسودة"
+REVIEW_WAITING = "يجري توليد المسودة..."
+REVIEW_NO_DRAFT = "ولّد المسودة أولاً لتظهر خيارات الاعتماد."
+REVIEW_DRAFT_FAILED = "تعذّر توليد المسودة: {reason}"
+REVIEW_BRIEF = "ملخص المراجعة"
+REVIEW_REPLY = "مسودة الرد (قابلة للتعديل قبل الإرسال)"
+REVIEW_REPLY_NOT_SAVED = "نص الرد لا يُحفظ في السجل؛ انسخه بعد التعديل وأرسله بالوسيلة المعتمدة."
+REVIEW_ACTION = "الإجراء المقترح"
+REVIEW_CITED = "سوابق مغلقة مستشهد بها"
+REVIEW_CITED_NOTE = "تحقق النظام من أن كل معاملة هنا من السوابق المغلقة المسترجعة لهذا الطلب."
+REVIEW_NO_CITED = "لا توجد سوابق مغلقة مطابقة في هذا النطاق."
+REVIEW_DRAFT_FOR_DOCUMENT = "المسودة لمستند #{document_id}"
+ACTION_LABELS = {
+    "link_existing": "ربط بمعاملة قائمة",
+    "open_new_case": "قيد معاملة جديدة",
+    "request_correction": "طلب تصحيح أو استكمال",
+}
+APPROVE_HEADER = "اعتماد بشري"
+APPROVE_LINK = "اعتماد وربط بمعاملة قائمة"
+APPROVE_NEW = "اعتماد وقيد معاملة جديدة"
+APPROVE_CORRECTION = "طلب تصحيح"
+APPROVE_TARGET = "المعاملة التي يُسجَّل عليها الإجراء"
+APPROVE_PRECEDENT = "السابقة المراد الربط بها"
+APPROVE_NOTE = "ملاحظة المراجع (اختيارية)"
+APPROVE_NO_TARGET = "لا توجد معاملة قائمة يُسجَّل عليها هذا الإجراء. صحّح الحقول وأعد التقييم."
+APPROVE_NO_TARGET_CORRECTION = "لا توجد معاملة قائمة يُسجَّل عليها الطلب. أرسل الطلب بنص المسودة، وصحّح قيم المستند من صفحة «تفاصيل المستند» ثم أعد التقييم."
+APPROVE_NO_PRECEDENT = "لا توجد سابقة مغلقة للربط بها."
+APPROVE_SAVED_EVENT = "سُجِّل الحدث {ev_id} على المعاملة {case_id} باسم المراجع (بشري)."
+APPROVE_SAVED_CASE = "قُيِّدت المعاملة {case_id} تحت ملف الموظف {per_id} باسم المراجع (بشري)."
+APPROVE_FAILED = "تعذّر الاعتماد: {reason}"
+EVENT_DESC_LINK = "اعتماد بشري: ربط بمعاملة قائمة بعد المراجعة"
+EVENT_DESC_NEW = "اعتماد بشري: قيد معاملة جديدة بعد المراجعة"
+EVENT_DESC_CORRECTION = "اعتماد بشري: طلب تصحيح أو استكمال البيانات"
+EVENT_REASON = "الإجراء المقترح: {action}"
+EVENT_REASON_CITED = "السوابق: {cited}"
+EVENT_REASON_TARGET = "المربوطة بـ: {target}"
+EVENT_REASON_NOTE = "ملاحظة: {note}"
+EVENT_REASON_JOIN = " | "
+
+SLA_TITLE = "تنبيهات المهل النظامية"
+SLA_CAPTION = "المعاملات المفتوحة التي اقتربت مهلتها النظامية. لكل تنبيه P1 مسودة مراجعة واعتماد بشري."
+SLA_MAX_DAYS = "أقصى عدد أيام عمل متبقية للتنبيه"
+SLA_EMPTY = "لا توجد معاملات مفتوحة ضمن هذه المدة."
+SLA_ALERT_LINE = "{case_id} — {subject} — المتبقي {days} يوم عمل"
+SLA_ALERT_NO_DEADLINE = "غير محدد"
+SLA_ALERT_FAILED = "تعذّر جلب التنبيهات: {reason}"
+SLA_NOT_P1 = "ليست بأولوية P1: لا مسودة لها، تُتابَع في السجل."
+SLA_PERSON = "الموظف"
+SLA_STATUS = "الحالة"
+SLA_PRIORITY = "الأولوية"
+SLA_DEADLINE = "الموعد النظامي"
