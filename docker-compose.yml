@@ -1,3 +1,7 @@
+# Air-gapped by default. `yahya_internal` is an internal bridge: nothing attached only to it can reach the outside,
+# so `ollama` and `backend` (which read the documents) have no way out. `frontend` and `n8n` also join `yahya_edge`
+# for one reason only: Docker publishes a host port through a network that has a gateway. They send nothing out
+# (telemetry is switched off below). Models are fetched once, on purpose, with docker-compose.setup.yml.
 services:
   ollama:
     image: ollama/ollama:latest
@@ -16,12 +20,14 @@ services:
       STORAGE_DIR: /data
       LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434/v1}
       LLM_MODEL: ${LLM_MODEL:-qwen2.5:14b}
+      VLM_MODEL: ${VLM_MODEL:-}
+      ANONYMIZED_TELEMETRY: "False"     # ChromaDB's usage statistics
     depends_on:
       - ollama
     volumes:
       - storage:/data          # the original files and the SQLite database
-    ports:
-      - "8000:8000"
+    # No published port: the frontend and n8n reach it as http://backend:8000 over yahya_internal.
+    # For Swagger on the host, use docker-compose.setup.yml (it publishes 127.0.0.1:8000).
     networks:
       - yahya_internal
 
@@ -32,12 +38,14 @@ services:
     env_file: .env
     environment:
       API_URL: http://backend:8000
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
     depends_on:
       - backend
     ports:
       - "8501:8501"
     networks:
       - yahya_internal
+      - yahya_edge
 
   n8n:
     image: docker.n8n.io/n8nio/n8n:latest
@@ -49,12 +57,15 @@ services:
       N8N_PROTOCOL: http
       GENERIC_TIMEZONE: Asia/Riyadh
       TZ: Asia/Riyadh
-      YAHYA_BACKEND_URL: http://backend:8000
-      OLLAMA_BASE_URL: http://ollama:11434
-      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      YAHYA_BACKEND_URL: http://backend:8000       # the only service n8n talks to: it triggers and routes, the backend decides
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"        # the workflows read API_KEY and YAHYA_BACKEND_URL from the environment
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      N8N_HIRING_BANNER_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
     depends_on:
       - backend
-      - ollama
     volumes:
       - n8n_data:/home/node/.n8n
       - ./n8n/workflows:/home/node/workflows:ro
@@ -63,9 +74,13 @@ services:
       - "127.0.0.1:5678:5678"
     networks:
       - yahya_internal
+      - yahya_edge
 
 networks:
   yahya_internal:
+    driver: bridge
+    internal: true
+  yahya_edge:
     driver: bridge
 
 volumes:

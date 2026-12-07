@@ -8,6 +8,10 @@ RUN apt-get update \
 WORKDIR /app
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+
+# ChromaDB's default embedding model is downloaded on first use. Fetch it now, while the build has network, so the
+# running container (air-gapped, see docker-compose.yml) never needs to.
+RUN python -c "from chromadb.utils.embedding_functions import DefaultEmbeddingFunction; DefaultEmbeddingFunction()(['warm up'])"
 COPY backend/ .
 
 EXPOSE 8000

@@ -1,0 +1,21 @@
+# One-time, online steps that the air-gapped default (docker-compose.yml) deliberately cannot do.
+# Use it on top of the main file and drop it afterwards:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.setup.yml up -d ollama
+#   docker compose exec ollama ollama pull qwen2.5:14b        # and VLM_MODEL, if you set one
+#   docker compose up -d                                      # back to the air-gapped default
+#
+# Debugging: the same file publishes the backend on 127.0.0.1:8000 (Swagger at /docs). The backend then has a way out
+# for as long as it runs this way, so use it for development, not for real documents.
+services:
+  ollama:
+    networks:
+      - yahya_internal
+      - yahya_edge        # egress, to download the models once; they stay in the ollama_models volume
+
+  backend:
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks:
+      - yahya_internal
+      - yahya_edge

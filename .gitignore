@@ -8,3 +8,6 @@ backend/storage/*
 .streamlit/secrets.toml
 .playwright-mcp/
 .agents/teamwork/
+
+# Local manual-test samples (not versioned)
+samples/

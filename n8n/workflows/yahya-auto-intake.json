@@ -1,18 +1,23 @@
 {
-  "name": "YMG Auto Intake & Policy Gate",
+  "name": "YMG Auto Intake (thin router)",
   "nodes": [
     {
       "parameters": {
         "triggerOn": "folder",
         "path": "/data/inbox",
-        "events": ["add"],
+        "events": [
+          "add"
+        ],
         "options": {}
       },
       "id": "watch-local-inbox",
       "name": "Watch Local Inbox",
       "type": "n8n-nodes-base.localFileTrigger",
       "typeVersion": 1,
-      "position": [180, 300]
+      "position": [
+        0,
+        200
+      ]
     },
     {
       "parameters": {
@@ -24,7 +29,10 @@
       "name": "Read File Binary",
       "type": "n8n-nodes-base.readWriteFile",
       "typeVersion": 1,
-      "position": [400, 300]
+      "position": [
+        240,
+        200
+      ]
     },
     {
       "parameters": {
@@ -56,7 +64,53 @@
       "name": "Upload Document (auto_intake=true)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [640, 300]
+      "position": [
+        480,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-duplicate",
+              "leftValue": "={{ $json.duplicate === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "is-duplicate",
+      "name": "Already Uploaded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "skip-duplicate",
+      "name": "Skip Duplicate",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        960,
+        60
+      ]
     },
     {
       "parameters": {
@@ -67,7 +121,10 @@
       "name": "Wait Processing",
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
-      "position": [860, 300]
+      "position": [
+        960,
+        300
+      ]
     },
     {
       "parameters": {
@@ -88,7 +145,10 @@
       "name": "Poll Document Status",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1080, 300]
+      "position": [
+        1200,
+        300
+      ]
     },
     {
       "parameters": {
@@ -110,13 +170,17 @@
             }
           ],
           "combinator": "and"
-        }
+        },
+        "options": {}
       },
       "id": "is-completed",
       "name": "Is Completed?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [1300, 300]
+      "position": [
+        1440,
+        300
+      ]
     },
     {
       "parameters": {
@@ -138,13 +202,17 @@
             }
           ],
           "combinator": "and"
-        }
+        },
+        "options": {}
       },
       "id": "is-failed",
       "name": "Is Failed?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [1300, 500]
+      "position": [
+        1680,
+        540
+      ]
     },
     {
       "parameters": {
@@ -154,7 +222,10 @@
       "name": "Track Poll Attempt",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1080, 660]
+      "position": [
+        1920,
+        640
+      ]
     },
     {
       "parameters": {
@@ -176,13 +247,17 @@
             }
           ],
           "combinator": "and"
-        }
+        },
+        "options": {}
       },
       "id": "max-poll-attempts-reached",
       "name": "Max Poll Attempts Reached?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [860, 660]
+      "position": [
+        2160,
+        640
+      ]
     },
     {
       "parameters": {
@@ -197,13 +272,18 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "timeout": 180000
+        }
       },
       "id": "fetch-intake-draft",
       "name": "Fetch Intake Draft",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1540, 220]
+      "position": [
+        1680,
+        200
+      ]
     },
     {
       "parameters": {
@@ -215,50 +295,27 @@
           },
           "conditions": [
             {
-              "id": "decision-no-match",
-              "leftValue": "={{ $json.evaluation?.decision }}",
-              "rightValue": "NO_MATCH",
+              "id": "policy-path",
+              "leftValue": "={{ $json.policy?.path }}",
+              "rightValue": "auto_register",
               "operator": {
                 "type": "string",
                 "operation": "equals"
               }
-            },
-            {
-              "id": "confidence-threshold",
-              "leftValue": "={{ Number($json.confidence || 0) }}",
-              "rightValue": 0.95,
-              "operator": {
-                "type": "number",
-                "operation": "gte"
-              }
-            },
-            {
-              "id": "allowed-domain",
-              "leftValue": "={{ ['PAY', 'COR'].includes($json.domain) }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "true"
-              }
-            },
-            {
-              "id": "not-p1-priority",
-              "leftValue": "={{ $json.evaluation?.suggested_priority !== 'P1' }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "true"
-              }
             }
           ],
           "combinator": "and"
-        }
+        },
+        "options": {}
       },
-      "id": "policy-gate",
-      "name": "Policy Gate (NO_MATCH & >= 0.95 & PAY|COR & !P1)",
+      "id": "policy-path-is-auto-register",
+      "name": "PolicyDecision.path == auto_register?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [1780, 220]
+      "position": [
+        1920,
+        200
+      ]
     },
     {
       "parameters": {
@@ -275,40 +332,153 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ {\n  \"employee_number\": $json.employee_number,\n  \"full_name\": $json.full_name || \"موظف غير مسمى\",\n  \"national_id\": $json.national_id,\n  \"subject\": $json.subject || (\"معاملة مستند #\" + $json.document_id),\n  \"domain\": $json.domain,\n  \"priority\": $json.evaluation?.suggested_priority || \"P2\",\n  \"statutory_deadline\": $json.statutory_deadline,\n  \"reference_number\": $json.reference_number,\n  \"monetary_amount\": $json.monetary_amount,\n  \"document_id\": $json.document_id,\n  \"initial_event_description\": \"قيد آلي عبر بوابة السياسات (n8n)\",\n  \"actor\": \"agent\",\n  \"confidence\": $json.confidence\n} }}",
+        "jsonBody": "={{ {\n  \"employee_number\": $json.employee_number,\n  \"full_name\": $json.full_name || \"موظف غير مسمى\",\n  \"national_id\": $json.national_id,\n  \"subject\": $json.subject || (\"معاملة مستند #\" + $json.document_id),\n  \"domain\": $json.domain,\n  \"priority\": $json.evaluation?.suggested_priority || \"P2\",\n  \"statutory_deadline\": $json.statutory_deadline,\n  \"reference_number\": $json.reference_number,\n  \"monetary_amount\": $json.monetary_amount,\n  \"document_id\": $json.document_id,\n  \"initial_event_description\": \"قيد آلي عبر بوابة السياسات (n8n)\",\n  \"actor\": \"agent\",\n  \"policy_version\": $json.policy.policy_version,\n  \"confidence\": $json.confidence\n} }}",
         "options": {}
       },
-      "id": "auto-commit-case",
-      "name": "Auto-Commit Case (actor=agent)",
+      "id": "auto-register-case",
+      "name": "Auto-Register Case (actor=agent)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [2040, 120]
+      "position": [
+        2160,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.YAHYA_BACKEND_URL || 'http://backend:8000') + '/api/v1/drafts/generate' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"document_id\": $json.document_id } }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "draft-for-reviewer",
+      "name": "Draft for Reviewer (never commits)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        300
+      ],
+      "onError": "continueRegularOutput"
     },
     {
       "parameters": {
         "assignments": {
           "assignments": [
             {
-              "id": "review-status",
+              "id": "queue-needs-review-0",
               "name": "review_status",
               "value": "HOLD_FOR_HUMAN_REVIEW",
               "type": "string"
             },
             {
-              "id": "review-reason",
-              "name": "review_reason",
-              "value": "={{ $json.timed_out ? ('Polling timed out after ' + $json.attempt + ' attempts') : ($json.status === 'failed' ? ($json.error_message || 'Document extraction failed') : ('Policy gate held: decision=' + ($json.evaluation?.decision || 'UNKNOWN') + ', priority=' + ($json.evaluation?.suggested_priority || 'N/A') + ', domain=' + ($json.domain || 'N/A') + ', confidence=' + ($json.confidence ?? 'null'))) }}",
+              "id": "queue-needs-review-1",
+              "name": "auto_committed",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "queue-needs-review-2",
+              "name": "document_id",
+              "value": "={{ $('Fetch Intake Draft').item.json.document_id }}",
+              "type": "number"
+            },
+            {
+              "id": "queue-needs-review-3",
+              "name": "policy_reasons",
+              "value": "={{ ($('Fetch Intake Draft').item.json.policy?.reasons || ['policy:missing']).join(', ') }}",
+              "type": "string"
+            },
+            {
+              "id": "queue-needs-review-4",
+              "name": "recommended_action",
+              "value": "={{ $json.recommended_action || $('Fetch Intake Draft').item.json.policy?.recommended_action || 'request_correction' }}",
+              "type": "string"
+            },
+            {
+              "id": "queue-needs-review-5",
+              "name": "review_brief_ar",
+              "value": "={{ $json.review_brief_ar || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "queue-needs-review-6",
+              "name": "draft_response_ar",
+              "value": "={{ $json.draft_response_ar || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "queue-needs-review-7",
+              "name": "cited_case_ids",
+              "value": "={{ ($json.cited_case_ids || []).join(', ') }}",
+              "type": "string"
+            },
+            {
+              "id": "queue-needs-review-8",
+              "name": "alert_ar",
+              "value": "={{ 'مستند #' + $('Fetch Intake Draft').item.json.document_id + ' بانتظار المراجعة البشرية — الإجراء المقترح: ' + ($json.recommended_action || 'request_correction') + ($json.review_brief_ar ? '' : ' (تعذّر توليد المسودة)') }}",
               "type": "string"
             }
           ]
         },
         "options": {}
       },
-      "id": "hold-human-review",
-      "name": "Hold for Human Review",
+      "id": "queue-needs-review",
+      "name": "Human Review Queue",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
-      "position": [2040, 380]
+      "position": [
+        2400,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "hold-for-human-review-0",
+              "name": "review_status",
+              "value": "HOLD_FOR_HUMAN_REVIEW",
+              "type": "string"
+            },
+            {
+              "id": "hold-for-human-review-1",
+              "name": "auto_committed",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "hold-for-human-review-2",
+              "name": "review_reason",
+              "value": "={{ $json.timed_out ? ('Polling timed out after ' + $json.attempt + ' attempts') : ($json.error_message || 'Document extraction failed') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "hold-for-human-review",
+      "name": "Queue: Extraction Failed or Timed Out",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2400,
+        560
+      ]
     }
   ],
   "connections": {
@@ -336,6 +506,24 @@
     },
     "Upload Document (auto_intake=true)": {
       "main": [
+        [
+          {
+            "node": "Already Uploaded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already Uploaded?": {
+      "main": [
+        [
+          {
+            "node": "Skip Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Wait Processing",
@@ -389,7 +577,7 @@
       "main": [
         [
           {
-            "node": "Hold for Human Review",
+            "node": "Queue: Extraction Failed or Timed Out",
             "type": "main",
             "index": 0
           }
@@ -418,7 +606,7 @@
       "main": [
         [
           {
-            "node": "Hold for Human Review",
+            "node": "Queue: Extraction Failed or Timed Out",
             "type": "main",
             "index": 0
           }
@@ -436,25 +624,36 @@
       "main": [
         [
           {
-            "node": "Policy Gate (NO_MATCH & >= 0.95 & PAY|COR & !P1)",
+            "node": "PolicyDecision.path == auto_register?",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Policy Gate (NO_MATCH & >= 0.95 & PAY|COR & !P1)": {
+    "PolicyDecision.path == auto_register?": {
       "main": [
         [
           {
-            "node": "Auto-Commit Case (actor=agent)",
+            "node": "Auto-Register Case (actor=agent)",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Hold for Human Review",
+            "node": "Draft for Reviewer (never commits)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Draft for Reviewer (never commits)": {
+      "main": [
+        [
+          {
+            "node": "Human Review Queue",
             "type": "main",
             "index": 0
           }
@@ -467,5 +666,9 @@
     "executionOrder": "v1",
     "timezone": "Asia/Riyadh"
   },
-  "tags": ["yahya", "auto-intake", "local-only"]
+  "tags": [
+    "yahya",
+    "auto-intake",
+    "local-only"
+  ]
 }

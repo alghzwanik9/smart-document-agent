@@ -12,11 +12,14 @@
           ]
         }
       },
-      "id": "sla-morning-cron",
+      "id": "morning-schedule",
       "name": "Morning Schedule (Sun-Thu 08:00)",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [220, 300]
+      "position": [
+        0,
+        200
+      ]
     },
     {
       "parameters": {
@@ -37,7 +40,11 @@
       "name": "Fetch P1 SLA Alerts",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [480, 300]
+      "position": [
+        240,
+        200
+      ],
+      "alwaysOutputData": true
     },
     {
       "parameters": {
@@ -59,23 +66,105 @@
             }
           ],
           "combinator": "and"
-        }
+        },
+        "options": {}
       },
-      "id": "check-has-alerts",
+      "id": "has-urgent-cases",
       "name": "Has Urgent Cases?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [720, 300]
+      "position": [
+        480,
+        200
+      ]
     },
     {
       "parameters": {
-        "jsCode": "const alerts = $input.all().map(i => i.json).filter(a => a && a.case_id);\nconst p1Alerts = alerts.filter(a => a.computed_priority === 'P1');\nconst lines = alerts.map(a => `- [${a.computed_priority}] ${a.case_id} | ${a.subject} | المتبقي: ${a.business_days_remaining} يوم عمل`);\nreturn [{\n  json: {\n    alert_title: 'تنبيه المهل النظامية الصباحي — منظومة YMG (P1)',\n    generated_at: new Date().toISOString(),\n    total_alerts: alerts.length,\n    p1_count: p1Alerts.length,\n    summary_text: lines.join('\\n'),\n    cases: alerts\n  }\n}];"
+        "jsCode": "// A P1 alert is drafted for; the cap bounds how many local-model calls one morning can cost.\nconst alerts = $input.all().map(i => i.json).filter(a => a && a.case_id);\nconst enabled = String($env.YAHYA_SLA_DRAFTS ?? '1') !== '0';\nconst MAX_DRAFTS = 10;\nconst p1 = enabled ? alerts.filter(a => a.computed_priority === 'P1').slice(0, MAX_DRAFTS) : [];\nreturn p1.length ? p1.map(a => ({ json: { case_id: a.case_id, skip: false } })) : [{ json: { skip: true } }];"
       },
-      "id": "format-p1-digest",
+      "id": "select-p1-alerts",
+      "name": "Select P1 Alerts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "any-p1",
+              "leftValue": "={{ $json.skip !== true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "draft-p1-cases",
+      "name": "Any P1 To Draft?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        960,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.YAHYA_BACKEND_URL || 'http://backend:8000') + '/api/v1/drafts/generate' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"case_id\": $json.case_id } }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "draft-for-p1",
+      "name": "Draft for P1 Alert (never commits)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        40
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const alerts = $('Fetch P1 SLA Alerts').all().map(i => i.json).filter(a => a && a.case_id);\nconst picked = $('Select P1 Alerts').all().map(i => i.json).filter(p => p && p.case_id);\nconst replies = $input.all().map(i => i.json);\nconst drafts = {};\n// the drafts come back in the order the P1 alerts were sent; a failed draft has no recommended_action and is left out\nif (picked.length && replies.length === picked.length) {\n  replies.forEach((r, i) => { if (r && r.recommended_action) drafts[picked[i].case_id] = r; });\n}\nconst ACTION = { link_existing: 'ربط بمعاملة قائمة', open_new_case: 'فتح معاملة جديدة', request_correction: 'طلب تصحيح أو استكمال' };\nconst p1Alerts = alerts.filter(a => a.computed_priority === 'P1');\nconst lines = alerts.map(a => {\n  let line = `- [${a.computed_priority}] ${a.case_id} | ${a.subject} | المتبقي: ${a.business_days_remaining} يوم عمل`;\n  const d = drafts[a.case_id];\n  if (d) {\n    line += `\\n    الإجراء المقترح: ${ACTION[d.recommended_action] || d.recommended_action}`;\n    line += `\\n    ملخص المراجعة: ${d.review_brief_ar}`;\n    line += '\\n    (مسودة بانتظار اعتماد بشري — لم يُنفَّذ أي إجراء)';\n  }\n  return line;\n});\nreturn [{ json: {\n  alert_title: 'تنبيه المهل النظامية الصباحي — منظومة YMG (P1)',\n  generated_at: new Date().toISOString(),\n  total_alerts: alerts.length,\n  p1_count: p1Alerts.length,\n  drafted_count: Object.keys(drafts).length,\n  summary_text: lines.join('\\n'),\n  cases: alerts,\n  drafts: Object.values(drafts)\n} }];"
+      },
+      "id": "format-digest",
       "name": "Format P1 Alert Digest",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [980, 200]
+      "position": [
+        1440,
+        100
+      ]
     },
     {
       "parameters": {},
@@ -83,7 +172,10 @@
       "name": "No Urgent Alerts",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
-      "position": [980, 420]
+      "position": [
+        720,
+        320
+      ]
     }
   ],
   "connections": {
@@ -113,7 +205,7 @@
       "main": [
         [
           {
-            "node": "Format P1 Alert Digest",
+            "node": "Select P1 Alerts",
             "type": "main",
             "index": 0
           }
@@ -126,6 +218,46 @@
           }
         ]
       ]
+    },
+    "Select P1 Alerts": {
+      "main": [
+        [
+          {
+            "node": "Any P1 To Draft?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any P1 To Draft?": {
+      "main": [
+        [
+          {
+            "node": "Draft for P1 Alert (never commits)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format P1 Alert Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Draft for P1 Alert (never commits)": {
+      "main": [
+        [
+          {
+            "node": "Format P1 Alert Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
@@ -133,5 +265,9 @@
     "executionOrder": "v1",
     "timezone": "Asia/Riyadh"
   },
-  "tags": ["yahya", "sla", "p1-alerts"]
+  "tags": [
+    "yahya",
+    "sla",
+    "p1-alerts"
+  ]
 }
