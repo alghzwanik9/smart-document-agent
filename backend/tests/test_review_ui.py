@@ -396,3 +396,57 @@ def test_the_new_panel_keeps_its_arabic_text_in_strings_py():
         literals = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
                     and id(n) not in docstrings and ARABIC.search(n.value)]
         assert literals == [], f"{name} has Arabic text outside strings.py: {literals[:2]}"
+
+
+# ---------------------------------------------------------------------- the human-review queue tab
+def test_the_queue_lists_a_document_no_person_has_acted_on_without_evaluating_it_first(ui):
+    client, open_page = ui
+    document_id = upload_letter(client)
+    page = open_page()
+    assert "طابور المراجعة البشرية" in [s.value for s in page.subheader]
+    assert page.selectbox(key="queue_pick").value == document_id
+    assert page.button(key=f"queue-doc-{document_id}:generate").label == "توليد مسودة"
+    assert any(m.label == "بانتظار المراجعة" and m.value == "1" for m in page.metric)
+
+
+def test_an_empty_queue_says_so_and_shows_no_panel(ui):
+    client, open_page = ui
+    upload_letter(client, domain="COR", subject="إفادة بتسلّم مستند")        # green: never queued
+    page = open_page()
+    assert "لا توجد مستندات بانتظار المراجعة." in texts(page)
+    assert not [b for b in page.button if (b.key or "").startswith("queue-doc-")]
+
+
+def test_approving_from_the_queue_writes_a_human_event_and_clears_the_item(ui):
+    client, open_page = ui
+    document_id = upload_letter(client)
+    page = open_page()
+    press(page, f"queue-doc-{document_id}:generate")
+    before = registry(client)
+    press(page, f"queue-doc-{document_id}:approve:open_new_case")
+    [case_id] = [c[0] for c in registry(client)["cases"] if c not in before["cases"]]
+    event = events_of(client, case_id)[0]
+    assert (event.ev_id, event.actor, event.policy_version, event.document_id) == ("EV-001", "human", POLICY_VERSION, document_id)
+    assert client.get("/yahya/review-queue", headers=HEADERS).json() == []
+    assert f"تمت معالجة المستند #{document_id}" in texts(page)
+    assert "لا توجد مستندات بانتظار المراجعة." in texts(page)
+
+
+def test_generating_a_draft_in_the_queue_writes_nothing(ui):
+    client, open_page = ui
+    document_id = upload_letter(client)
+    page = open_page()
+    before = registry(client)
+    press(page, f"queue-doc-{document_id}:generate")
+    assert registry(client) == before
+    assert len(client.get("/yahya/review-queue", headers=HEADERS).json()) == 1
+
+
+def test_the_queue_picks_among_several_documents(ui):
+    client, open_page = ui
+    first, second = upload_letter(client, subject="تظلم أول"), upload_letter(client, subject="تظلم ثان", name="موظف ثان")
+    page = open_page()
+    assert page.selectbox(key="queue_pick").options and len(page.selectbox(key="queue_pick").options) == 2
+    page.selectbox(key="queue_pick").set_value(second).run()
+    assert page.button(key=f"queue-doc-{second}:generate")
+    assert not [b for b in page.button if b.key == f"queue-doc-{first}:generate"]

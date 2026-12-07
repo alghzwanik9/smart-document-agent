@@ -394,6 +394,24 @@ class SlaAlertOut(BaseModel):
     created_at: datetime
 
 
+class ReviewQueueItemOut(BaseModel):
+    """A document the policy gate sent to a person and no person has acted on yet. No national ID, no document text."""
+
+    document_id: int
+    filename: str
+    domain: Literal["PAY", "LEG", "AUD", "COR"]
+    subject: str | None = None
+    full_name: str | None = None
+    monetary_amount: float | None = None
+    confidence: float | None = None
+    ocr_confidence: float | None = None
+    review_flag: bool = False
+    policy_version: str
+    reasons: list[str] = Field(default_factory=list)
+    recommended_action: Literal["auto_commit", "link_existing", "open_new_case", "request_correction"]
+    created_at: datetime
+
+
 class IntakeDraftExtraction(BaseModel):
     """Structured extraction for non-tabular administrative, legal, audit, or correspondence documents."""
 

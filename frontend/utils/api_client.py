@@ -124,6 +124,10 @@ class ApiClient:
                 return None
             raise
 
+    def get_review_queue(self, limit: int = 50) -> list[dict]:
+        """Documents the policy gate sent to a person that no person has acted on yet, oldest first."""
+        return self._request("GET", "/yahya/review-queue", params={"limit": limit}).json()
+
     def get_sla_alerts(self, max_days: int = 2) -> list[dict]:
         return self._request("GET", "/yahya/cases/sla-alerts", params={"max_days": max_days}).json()
 

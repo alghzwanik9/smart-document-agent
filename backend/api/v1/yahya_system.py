@@ -2,6 +2,7 @@
 Protected by X-API-Key authentication.
 Provides:
 - POST /yahya/intake/evaluate (deterministic intake routing)
+- GET /yahya/review-queue (documents sent to human_review that no person has acted on yet)
 - POST /yahya/cases (case registration with initial EV-001)
 - GET /yahya/cases/{case_id} (case details with events and relations)
 - POST /yahya/cases/{case_id}/events (append-only event addition)
@@ -38,11 +39,15 @@ from core.schemas import (
     IntakeEvaluationRequest,
     IntakeEvaluationResult,
     PersonOut,
+    PolicyDecision,
+    ReviewQueueItemOut,
     SlaAlertOut,
     YahyaHierarchyOut,
 )
 from core.security import require_api_key
 from database.models import (
+    Document,
+    DocumentIntakeDraft,
     CaseEvent,
     CaseRecord,
     CaseRelation,
@@ -225,6 +230,35 @@ def get_sla_alerts(
         )
     )
     return alerts
+
+
+@router.get("/review-queue", response_model=list[ReviewQueueItemOut])
+def get_review_queue(
+    limit: int = Query(50, ge=1, le=200),
+    session: Session = Depends(get_session),
+) -> list[ReviewQueueItemOut]:
+    """Documents the policy gate sent to `human_review` that no person has acted on yet, oldest first. A document leaves
+    the queue once any human event (a case opened from it, a link, a correction request) carries its `document_id`."""
+    acted_on = select(CaseEvent.id).where(CaseEvent.document_id == DocumentIntakeDraft.document_id,
+                                          CaseEvent.actor == "human")
+    rows = session.execute(
+        select(DocumentIntakeDraft, Document)
+        .join(Document, Document.id == DocumentIntakeDraft.document_id)
+        .where(DocumentIntakeDraft.policy_json.contains('"human_review"'), ~acted_on.exists())
+        .order_by(DocumentIntakeDraft.created_at, DocumentIntakeDraft.id)
+    ).all()
+    queue: list[ReviewQueueItemOut] = []
+    for draft, document in rows:
+        policy = PolicyDecision.model_validate_json(draft.policy_json)
+        if policy.path != "human_review":
+            continue
+        queue.append(ReviewQueueItemOut(
+            document_id=document.id, filename=document.filename, domain=draft.domain, subject=draft.subject,
+            full_name=draft.full_name, monetary_amount=draft.monetary_amount, confidence=draft.confidence,
+            ocr_confidence=document.ocr_confidence, review_flag=document.review_flag,
+            policy_version=policy.policy_version, reasons=policy.reasons,
+            recommended_action=policy.recommended_action, created_at=draft.created_at))
+    return queue[:limit]
 
 
 @router.get("/cases/{case_id}", response_model=CaseDetailOut)

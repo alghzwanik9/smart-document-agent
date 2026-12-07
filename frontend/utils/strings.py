@@ -125,6 +125,7 @@ COLUMN_DOCUMENT = "المستند"
 YAHYA_TITLE = "نظام YMG"
 YAHYA_CAPTION = "بوابة حوكمة وقيد المعاملات، الفرز الذكي والتحقق من سوابق القضايا، والتتبع الهرمي لسجل الموظف."
 TAB_INTAKE = "تقييم وقيد المعاملات"
+TAB_QUEUE = "طابور المراجعة البشرية"
 TAB_SLA = "تنبيهات المهل النظامية"
 TAB_SEARCH = "البحث الهرمي وسجل المعاملات"
 TAB_EXPORT = "تصدير المزامنة والتدقيق"
@@ -213,6 +214,23 @@ EVENT_REASON_CITED = "السوابق: {cited}"
 EVENT_REASON_TARGET = "المربوطة بـ: {target}"
 EVENT_REASON_NOTE = "ملاحظة: {note}"
 EVENT_REASON_JOIN = " | "
+
+QUEUE_TITLE = "طابور المراجعة البشرية"
+QUEUE_CAPTION = "المستندات التي حوّلتها السياسة إلى مراجع بشري ولم يُتخذ عليها إجراء بعد، سواء رُفعت يدوياً أو عبر الاستقبال الآلي. الأقدم أولاً."
+QUEUE_EMPTY = "لا توجد مستندات بانتظار المراجعة."
+QUEUE_COUNT_LABEL = "بانتظار المراجعة"
+QUEUE_FAILED = "تعذّر جلب طابور المراجعة: {reason}"
+QUEUE_PICK = "اختر المستند للمراجعة"
+QUEUE_ITEM = "مستند #{document_id} — {subject} ({filename})"
+QUEUE_NO_SUBJECT = "بلا موضوع"
+QUEUE_DRAFT_FAILED = "تعذّر جلب مسودة المستند: {reason}"
+QUEUE_NO_DRAFT = "لا توجد مسودة استقبال محفوظة لهذا المستند."
+QUEUE_HANDLED = "تمت معالجة المستند #{document_id}: {result}"
+QUEUE_REVIEW_FLAG = "إعادة قراءة بالرؤية الحاسوبية"
+QUEUE_COLUMNS = {
+    "document": "المستند", "subject": "الموضوع", "person": "صاحب المعاملة", "domain": "النطاق",
+    "confidence": "ثقة الاستخراج", "reasons": "أسباب التحويل", "action": "الإجراء المقترح", "date": "تاريخ الرفع",
+}
 
 CLOSE_REASON_LABEL = "سبب الإغلاق"
 CLOSE_REASON_PLACEHOLDER = "كيف انتهت المعاملة؟ يصير هذا النص سابقة تُستشهد بها المسودات لاحقاً."

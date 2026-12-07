@@ -3,7 +3,8 @@ Domain layer:
 1. Intake & Prioritization evaluation (NO_MATCH, SIMILAR_FOUND, SAME_PERSON_NEW_TOPIC).
 2. Hierarchy Search (PER -> CASE -> EV).
 3. Append-only Sync & Audit Export (Markdown & JSON).
-4. Human review of Yellow Path intakes and P1 SLA alerts: a draft to read, then an explicit human approval.
+4. Human review of Yellow Path intakes and P1 SLA alerts: a draft to read, then an explicit human approval. The review
+   queue lists every Yellow Path document no person has acted on yet, wherever it was uploaded from.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from typing import Callable
 
 import streamlit as st
 
-from components.review_panel import render_review_panel
+from components.review_panel import reason_label, render_review_panel
 from utils import strings
 from utils.api_client import ApiClient, ApiError, Unreachable, shared_client
 from utils.rtl import inject_rtl
@@ -95,6 +96,65 @@ def _render_case_status_change(client: ApiClient, case: dict) -> None:
         "done": strings.CLOSE_DONE, "failed": strings.CLOSE_FAILED})
 
 
+def _queue_row(item: dict) -> dict:
+    cols = strings.QUEUE_COLUMNS
+    return {
+        cols["document"]: f"#{item['document_id']} {item['filename']}",
+        cols["subject"]: item.get("subject") or strings.QUEUE_NO_SUBJECT,
+        cols["person"]: item.get("full_name") or "-",
+        cols["domain"]: item["domain"],
+        cols["confidence"]: f"{item['confidence']:.0%}" if item.get("confidence") is not None else "-",
+        cols["reasons"]: "، ".join(reason_label(code) for code in item.get("reasons") or []),
+        cols["action"]: strings.ACTION_LABELS.get(item["recommended_action"], item["recommended_action"]),
+        cols["date"]: item["created_at"][:16].replace("T", " "),
+    }
+
+
+def _render_review_queue(client: ApiClient) -> None:
+    """Every document the policy gate sent to a person and no person has acted on, whoever uploaded it. Picking one opens
+    its review panel; an approval writes a human event with the document's id, and that takes it out of the queue."""
+    st.subheader(strings.QUEUE_TITLE)
+    st.caption(strings.QUEUE_CAPTION)
+    for result_key in [k for k in st.session_state if k.startswith("queue-doc-") and k.endswith(":result")]:
+        st.success(strings.QUEUE_HANDLED.format(document_id=result_key.split(":")[0].removeprefix("queue-doc-"),
+                                                result=st.session_state[result_key]))
+    try:
+        queue = client.get_review_queue()
+    except (Unreachable, ApiError) as err:
+        st.error(strings.QUEUE_FAILED.format(reason=err))
+        return
+    if not queue:
+        st.info(strings.QUEUE_EMPTY)
+        return
+    st.metric(strings.QUEUE_COUNT_LABEL, len(queue))
+    st.dataframe([_queue_row(item) for item in queue], hide_index=True, width="stretch")
+
+    by_id = {item["document_id"]: item for item in queue}
+    document_id = st.selectbox(
+        strings.QUEUE_PICK, list(by_id), key="queue_pick",
+        format_func=lambda i: strings.QUEUE_ITEM.format(document_id=i, filename=by_id[i]["filename"],
+                                                        subject=by_id[i].get("subject") or strings.QUEUE_NO_SUBJECT))
+    try:
+        draft = client.get_intake_draft(document_id)
+    except (Unreachable, ApiError) as err:
+        st.error(strings.QUEUE_DRAFT_FAILED.format(reason=err))
+        return
+    if draft is None:
+        st.warning(strings.QUEUE_NO_DRAFT)
+        return
+    evaluation = draft.get("evaluation") or {}
+    render_review_panel(
+        client,
+        key=f"queue-doc-{document_id}",
+        request={"document_id": document_id},
+        policy=draft.get("policy"),
+        targets=[{"case_id": c["case_id"], "subject": c["subject"]} for c in evaluation.get("similar_cases", [])],
+        intake=_case_body(evaluation, {**draft, "subject": draft.get("subject") or by_id[document_id]["filename"]},
+                          evaluation.get("suggested_priority", "P2")),
+        document_id=document_id,
+    )
+
+
 def _render_sla_alerts(client: ApiClient) -> None:
     st.subheader(strings.SLA_TITLE)
     st.caption(strings.SLA_CAPTION)
@@ -128,10 +188,11 @@ def render_yahya_view(client: ApiClient) -> None:
     st.title(strings.YAHYA_TITLE)
     st.caption(strings.YAHYA_CAPTION)
 
-    tabs = st.tabs([strings.TAB_INTAKE, strings.TAB_SLA, strings.TAB_SEARCH, strings.TAB_EXPORT])
+    tab_intake, tab_queue, tab_sla, tab_search, tab_export = st.tabs(
+        [strings.TAB_INTAKE, strings.TAB_QUEUE, strings.TAB_SLA, strings.TAB_SEARCH, strings.TAB_EXPORT])
 
     # ------------------------------------------------------------------ Tab 1: Intake & Evaluation
-    with tabs[0]:
+    with tab_intake:
         st.subheader("تقييم وفرز المعاملات الواردة")
         st.caption("التحقق الآلي من السوابق، كشف الازدواجية، وتحديد أولوية المعاملة بناءً على المهل النظامية.")
 
@@ -339,12 +400,16 @@ def render_yahya_view(client: ApiClient) -> None:
                     except (Unreachable, ApiError) as err:
                         st.error(f"تعذّر اعتماد المعاملة: {err}")
 
-    # ------------------------------------------------------------------ Tab 2: SLA alerts
-    with tabs[1]:
+    # ------------------------------------------------------------------ Tab 2: human-review queue
+    with tab_queue:
+        _render_review_queue(client)
+
+    # ------------------------------------------------------------------ Tab 3: SLA alerts
+    with tab_sla:
         _render_sla_alerts(client)
 
-    # ------------------------------------------------------------------ Tab 3: Hierarchy Search
-    with tabs[2]:
+    # ------------------------------------------------------------------ Tab 4: Hierarchy Search
+    with tab_search:
         st.subheader("البحث الهرمي في ملفات الموظفين والمعاملات")
         st.caption("استعلام شامل عبر الاسم، الرقم الوظيفي، رقم المعاملة، أو رقم المرجع مع عرض التدرج الهرمي (PER ➔ CASE ➔ EV).")
 
@@ -404,8 +469,8 @@ def render_yahya_view(client: ApiClient) -> None:
             except (Unreachable, ApiError) as err:
                 st.error(f"خطأ أثناء البحث: {err}")
 
-    # ------------------------------------------------------------------ Tab 4: Sync & Audit Export
-    with tabs[3]:
+    # ------------------------------------------------------------------ Tab 5: Sync & Audit Export
+    with tab_export:
         st.subheader("تصدير سجل المزامنة والتدقيق الشامل")
         st.caption("تصدير السجل الكامل غير القابل للتعديل بصيغة Markdown أو JSON لأغراض التدقيق الرقابي والمزامنة الخارجية.")
 
