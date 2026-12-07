@@ -27,7 +27,7 @@ def _delete(client: ApiClient, document: dict) -> None:
 
 
 @st.fragment(run_every=REFRESH_SECONDS)
-def render_document_table(client: ApiClient) -> None:
+def render_document_table(client: ApiClient, details_path: str = "views/1_Document_Details.py") -> None:
     """The list of documents. It refreshes itself while documents are being processed."""
     st.subheader(strings.LIST_HEADER)
     page = st.session_state.setdefault("document_page", 1)
@@ -63,7 +63,7 @@ def render_document_table(client: ApiClient) -> None:
             status.badge(strings.STATUS_LABELS.get(state, state), color=strings.STATUS_COLORS.get(state, "gray"))
             uploaded.write(_when(document["upload_date"]))
             if state == "completed":
-                actions.page_link("views/1_Document_Details.py", label=strings.DETAILS_BUTTON,
+                actions.page_link(details_path, label=strings.DETAILS_BUTTON,
                                   icon=":material/table_view:", query_params={"document_id": document["id"]})
             with actions.popover(strings.DELETE, icon=":material/delete:"):
                 st.write(strings.DELETE_NOTE)

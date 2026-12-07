@@ -25,7 +25,7 @@ def home() -> None:
     st.title(strings.APP_TITLE)
     st.caption(strings.APP_CAPTION)
     render_upload(shared_client())
-    render_document_table(shared_client())
+    render_document_table(shared_client(), details_path=_view_path("1_Document_Details.py"))
 
 
 navigation = st.navigation([
