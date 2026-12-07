@@ -1,4 +1,4 @@
-"""Unit and integration tests for Yahya Intelligent Office System (Taif University HR Domain Layer).
+"""Unit and integration tests for the YMG System (Domain Layer).
 Tests verify:
 1. ID formatting and domain constraints (PER-0001, PAY-2026-0001, EV-001, valid statuses/relations).
 2. Intake deterministic routing (NO_MATCH, SIMILAR_FOUND, SAME_PERSON_NEW_TOPIC).
@@ -264,7 +264,7 @@ def test_rule_7_append_only_event_on_field_correction(client):
         case = CaseRecord(
             case_id="PAY-2026-0050",
             per_id="PER-0050",
-            subject="تدقيق مسير رواتب منتدبي الجامعة",
+            subject="تدقيق مسير رواتب منتدبي الإدارة",
             domain="PAY",
             status="ANL",
             document_id=document_id,
@@ -416,7 +416,7 @@ def test_yahya_search_hierarchy_and_sync_export_api(client):
     assert sync_md_resp.status_code == 200
     assert sync_md_resp.headers["content-type"].startswith("text/markdown")
     md_content = sync_md_resp.text
-    assert "# سجل نظام يحيى الذكي للإدارة" in md_content
+    assert "# سجل نظام YMG للإدارة" in md_content
     assert case_id in md_content
 
 

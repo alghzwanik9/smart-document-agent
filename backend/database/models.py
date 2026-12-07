@@ -114,7 +114,7 @@ class DocumentIntakeDraft(Base):
     document: Mapped[Document] = relationship(back_populates="intake_draft")
 
 
-# ---------------------------------------------------------------------- Yahya Intelligent Office System Models
+# ---------------------------------------------------------------------- YMG System Models
 CASE_STATUSES = {"NEW", "ANL", "WAI", "RDY", "CLS", "HLD"}
 CASE_DOMAINS = {"PAY", "LEG", "AUD", "COR"}
 RELATION_TYPES = {"REL-PARENT", "REL-MERGED", "REL-RELATED", "REL-PRECEDENT", "REL-SAME-PERSON"}

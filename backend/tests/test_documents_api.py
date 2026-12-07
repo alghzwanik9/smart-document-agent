@@ -248,7 +248,7 @@ def test_non_tabular_leg_document_completes_with_intake_draft_and_auto_intake(se
         client=httpx.Client(transport=httpx.MockTransport(_transport)),
     )
     letter = _non_tabular_docx_bytes(
-        "سعادة عميد الموارد البشرية بجامعة الطائف\n"
+        "سعادة عميد الموارد البشرية بالإدارة\n"
         "الموضوع: تظلم إداري من قرار حسم بدل الانتقال\n"
         "المرجع: LEG-1447-302\n"
         "الموظف: فهد بن عبد الله العتيبي (EMP-8811)\n"

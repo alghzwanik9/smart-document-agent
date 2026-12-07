@@ -94,7 +94,7 @@ class ApiClient:
                       media_type=response.headers.get("Content-Type", "application/octet-stream"),
                       unplaced=[int(item) for item in unplaced.split(",") if item.strip().isdigit()])
 
-    # ------------------------------------------------------------------ Yahya Intelligent Office System
+    # ------------------------------------------------------------------ YMG System
     def get_intake_draft(self, document_id: int) -> dict | None:
         try:
             return self._request("GET", f"/documents/{document_id}/intake-draft").json()

@@ -1,4 +1,4 @@
-"""Intake and Matching Engine for Yahya Intelligent Office System (Taif University HR).
+"""Intake and Matching Engine for the YMG System.
 Provides:
 1. Statutory deadline business days calculation (Sunday-Thursday workweek in Saudi Arabia).
 2. Deterministic 3-way routing: NO_MATCH, SIMILAR_FOUND, SAME_PERSON_NEW_TOPIC.

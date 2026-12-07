@@ -1,6 +1,6 @@
 """Every piece of interface text, so the language is changed here and nowhere else."""
 
-APP_TITLE = "نظام ولوحة تحكم ذكية لتحليل واستخراج وتعديل المستندات"
+APP_TITLE = "نظام YMG"
 APP_CAPTION = "ارفع كشوف الرواتب (PDF وWord وExcel وCSV) ليستخرج النظام بياناتها ويعرضها للمراجعة."
 
 UPLOAD_HEADER = "رفع المستندات"
@@ -121,8 +121,8 @@ COLUMN_AFTER = "بعد التصحيح"
 COLUMN_DATE = "تاريخ التصحيح"
 COLUMN_DOCUMENT = "المستند"
 
-# ---------------------------------------------------------------------- Yahya Intelligent Office System
-YAHYA_TITLE = "نظام يحيى الذكي للإدارة — جامعة الطائف"
+# ---------------------------------------------------------------------- YMG governance & intake
+YAHYA_TITLE = "نظام YMG للإدارة"
 YAHYA_CAPTION = "بوابة حوكمة وقيد المعاملات، الفرز الذكي والتحقق من سوابق القضايا، والتتبع الهرمي لسجل الموظف."
 TAB_INTAKE = "تقييم وقيد المعاملات"
 TAB_SEARCH = "البحث الهرمي وسجل المعاملات"

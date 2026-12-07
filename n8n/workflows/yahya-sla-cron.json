@@ -1,5 +1,5 @@
 {
-  "name": "Yahya Statutory SLA Morning Alert (Sun-Thu)",
+  "name": "YMG Statutory SLA Morning Alert (Sun-Thu)",
   "nodes": [
     {
       "parameters": {
@@ -69,7 +69,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const alerts = $input.all().map(i => i.json).filter(a => a && a.case_id);\nconst p1Alerts = alerts.filter(a => a.computed_priority === 'P1');\nconst lines = alerts.map(a => `- [${a.computed_priority}] ${a.case_id} | ${a.subject} | المتبقي: ${a.business_days_remaining} يوم عمل`);\nreturn [{\n  json: {\n    alert_title: 'تنبيه المهل النظامية الصباحي — منظومة يحيى (P1)',\n    generated_at: new Date().toISOString(),\n    total_alerts: alerts.length,\n    p1_count: p1Alerts.length,\n    summary_text: lines.join('\\n'),\n    cases: alerts\n  }\n}];"
+        "jsCode": "const alerts = $input.all().map(i => i.json).filter(a => a && a.case_id);\nconst p1Alerts = alerts.filter(a => a.computed_priority === 'P1');\nconst lines = alerts.map(a => `- [${a.computed_priority}] ${a.case_id} | ${a.subject} | المتبقي: ${a.business_days_remaining} يوم عمل`);\nreturn [{\n  json: {\n    alert_title: 'تنبيه المهل النظامية الصباحي — منظومة YMG (P1)',\n    generated_at: new Date().toISOString(),\n    total_alerts: alerts.length,\n    p1_count: p1Alerts.length,\n    summary_text: lines.join('\\n'),\n    cases: alerts\n  }\n}];"
       },
       "id": "format-p1-digest",
       "name": "Format P1 Alert Digest",

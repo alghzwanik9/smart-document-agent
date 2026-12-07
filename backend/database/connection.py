@@ -28,7 +28,7 @@ class Database:
         self._ensure_yahya_columns()
 
     def _ensure_yahya_columns(self) -> None:
-        """Idempotently add new Yahya columns to existing SQLite tables and backfill normalized_name."""
+        """Idempotently add new YMG columns to existing SQLite tables and backfill normalized_name."""
         inspector = inspect(self.engine)
         if inspector.has_table("person_records"):
             person_cols = {col["name"] for col in inspector.get_columns("person_records")}

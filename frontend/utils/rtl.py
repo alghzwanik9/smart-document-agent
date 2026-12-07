@@ -12,6 +12,8 @@ body, .stApp, .stApp p, .stApp h1, .stApp h2, .stApp h3, .stApp label, .stApp li
 .stApp, [data-testid="stSidebar"] {{ direction: rtl; }}
 .stApp [data-testid="stMarkdownContainer"], .stApp label, .stApp [data-testid="stCaptionContainer"] {{ text-align: right; }}
 .stApp [data-testid="stFileUploaderDropzone"] {{ direction: rtl; }}
+/* a collapsed sidebar is slid out to the left, which in right-to-left layout is into the page: hide it instead */
+[data-testid="stSidebar"][data-collapsed="true"] {{ visibility: hidden; }}
 /* numbers, file names and emails keep their own direction inside right-to-left text */
 .stApp code, .stApp [data-testid="stDataFrame"] {{ direction: ltr; unicode-bidi: plaintext; }}
 /* the chart engine lays out its axis and legend left to right; the labels are still Arabic text */

@@ -1,5 +1,5 @@
-"""Yahya Intelligent Office System - Streamlit Governance & Intake View.
-Taif University HR domain layer:
+"""YMG System - Streamlit Governance & Intake View.
+Domain layer:
 1. Intake & Prioritization evaluation (NO_MATCH, SIMILAR_FOUND, SAME_PERSON_NEW_TOPIC).
 2. Hierarchy Search (PER -> CASE -> EV).
 3. Append-only Sync & Audit Export (Markdown & JSON).
@@ -198,7 +198,7 @@ def render_yahya_view(client: ApiClient) -> None:
             st.divider()
             # Commit Case Section
             st.subheader("اعتماد وقيد المعاملة")
-            st.caption("تسجيل المعاملة رسمياً في سجلات الجامعة وإنشاء حدث القيد الأولي (EV-001).")
+            st.caption("تسجيل المعاملة رسمياً في سجلات الإدارة وإنشاء حدث القيد الأولي (EV-001).")
 
             commit_cols = st.columns(2)
             with commit_cols[0]:
@@ -312,7 +312,7 @@ def render_yahya_view(client: ApiClient) -> None:
                     st.download_button(
                         label="تنزيل تقرير Markdown",
                         data=resp.text,
-                        file_name=f"yahya_system_audit_{datetime.now().strftime('%Y%m%d_%H%M')}.md",
+                        file_name=f"ymg_system_audit_{datetime.now().strftime('%Y%m%d_%H%M')}.md",
                         mime="text/markdown",
                     )
                     st.success("تم تجهيز التقرير بنجاح.")
@@ -326,7 +326,7 @@ def render_yahya_view(client: ApiClient) -> None:
                     st.download_button(
                         label="تنزيل بيانات JSON",
                         data=resp.text,
-                        file_name=f"yahya_system_sync_{datetime.now().strftime('%Y%m%d_%H%M')}.json",
+                        file_name=f"ymg_system_sync_{datetime.now().strftime('%Y%m%d_%H%M')}.json",
                         mime="application/json",
                     )
                     st.success("تم تجهيز البيانات بنجاح.")

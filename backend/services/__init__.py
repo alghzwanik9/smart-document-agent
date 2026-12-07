@@ -1,1 +1,1 @@
-"""Yahya System Services Package."""
+"""YMG System Services Package."""

@@ -176,7 +176,7 @@ class AnalyticsSummary(BaseModel):
     corrected_by_field: dict[str, int]
 
 
-# ---------------------------------------------------------------------- Yahya Intelligent Office System Schemas
+# ---------------------------------------------------------------------- YMG System Schemas
 class PersonCreate(BaseModel):
     employee_number: str | None = None
     full_name: str

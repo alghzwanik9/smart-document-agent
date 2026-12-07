@@ -1,13 +1,13 @@
 # handoff.md
 
 ## 1) goal
-Build and maintain an intelligent, secure, interactive document analysis, extraction, correction, and domain governance system (`smart-document-agent`) with self-improving cumulative learning and institutional case management for Taif University HR ("Yahya Intelligent Office System").
+Build and maintain an intelligent, secure, interactive document analysis, extraction, correction, and domain governance system (`smart-document-agent`) with self-improving cumulative learning and institutional case management ("YMG System").
 
 Key objectives:
 - **Core Document Extraction**: High-accuracy deterministic extraction across PDF (ruled and unruled via PyMuPDF coordinate clustering), Excel (`.xlsx`, `.csv` via openpyxl/pandas), Word (`.docx`), and OCR (Tesseract `ara+eng`).
 - **Code-First, Zero-Leakage Architecture**: Local arithmetic column mapping (`basic + allowances - deductions = net`), fuzzy header matching with RapidFuzz ($\ge 82.0$), and layout fingerprint caching to operate 100% locally with zero external API calls or third-party data transmission.
 - **Deterministic Quality Assurance**: Validation checks for arithmetic discrepancies (> 0.05), duplicate IDs, negative net salary, non-positive basic salary, and 3-sigma statistical outliers.
-- **Yahya Domain Governance & Intake Layer**:
+- **YMG Domain Governance & Intake Layer**:
   - Institutional person registry (`PER-xxxx`) with SHA-256 hashed national IDs.
   - Domain-governed case management (`<DOMAIN>-<YEAR>-<SEQ>`) with strict status enums (`NEW`, `ANL`, `WAI`, `RDY`, `CLS`, `HLD`) and priority rating.
   - Append-only event auditing (`EV-xxx`) enforcing Rule 7 (tamper-evident audit logging on document field edits).
@@ -45,9 +45,9 @@ Key objectives:
 - `backend/database/models.py`: SQLAlchemy ORM models (`Document`, `ExtractedField`, `FeedbackLoop`, `LayoutMapping`, `PersonRecord`, `CaseRecord`, `CaseEvent`, `CaseRelation`).
 - `backend/services/intake_matcher.py`: Intake evaluation engine, RapidFuzz matching, and Saudi business day calculation.
 - `backend/api/v1/documents.py`: Document ingestion, storage, extraction dispatch, and Rule 7 append-only `CaseEvent` logging.
-- `backend/api/v1/yahya_system.py`: Yahya System API router for case evaluation, event logging, relation graph, and sync exports.
+- `backend/api/v1/yahya_system.py`: YMG System API router for case evaluation, event logging, relation graph, and sync exports.
 - `backend/document_processing/table_extractor.py`: Table parsing, arithmetic inference, and fuzzy header mapping.
-- `SECURITY_AND_DATA_PRIVACY_AR.md`: Formal Arabic data security, air-gapped processing, and PDPL compliance documentation for Yahya and executive stakeholders.
+- `SECURITY_AND_DATA_PRIVACY_AR.md`: Formal Arabic data security, air-gapped processing, and PDPL compliance documentation for YMG management and executive stakeholders.
 
 ---
 
@@ -82,7 +82,7 @@ Key objectives:
 ---
 
 ## 6) Next Steps
-1. **Field Discovery Meeting with Yahya**:
+1. **Field Discovery Meeting with YMG management**:
    - Conduct the structured workflow discovery interview using the 5 core lifecycle questions (intake criteria, rejection rules, financial validation rules, output templates, and escalation triggers).
    - Collect authentic sample document templates (payrolls, administrative decrees, case files).
 2. **Hierarchical Multi-Agent Implementation**:
@@ -95,4 +95,4 @@ Key objectives:
 3. **Streamlit UI Agent Trace & Control Center**:
    - Add an interactive Agent Execution view in Streamlit to show real-time step-by-step agent progress, extracted evidence, and one-click human approval buttons.
 4. **End-to-End Field Validation**:
-   - Run end-to-end processing with real Yahya office files to calibrate extraction accuracy, fuzzy header thresholds, and statutory deadline calculations.
+   - Run end-to-end processing with real YMG office files to calibrate extraction accuracy, fuzzy header thresholds, and statutory deadline calculations.

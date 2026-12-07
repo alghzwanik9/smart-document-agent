@@ -1,13 +1,13 @@
 ---
 slug: "smart-document-agent"
-title: "نظام ولوحة تحكم ذكية لتحليل واستخراج وتعديل المستندات"
+title: "نظام YMG"
 created: 2026-10-18
 status: ready
 stack: ["Frontend: Streamlit", "Backend: FastAPI + Uvicorn", "PDF: PyMuPDF (النص وتحويل الصفحات إلى صور) + pdfplumber (الجداول)", "OCR: Tesseract عبر pytesseract (العربية والإنجليزية)", "Excel/CSV: openpyxl (قراءة وكتابة بالحفاظ على التنسيق) + pandas (CSV والتحليل)", "Word: python-docx", "Relational DB: SQLite عبر SQLAlchemy", "Vector Store: ChromaDB", "LLM: واجهة HTTP قابلة للضبط (المزود والنموذج من متغيرات البيئة)", "Validation: Pydantic", "Testing: pytest + httpx", "Packaging: Docker Compose"]
 skills: ["smart-document-agent-conventions", "impeccable", "developing-with-streamlit", "api-patterns", "database-design", "emil-break-ui", "i18n-localization"]
 ---
 
-# وثيقة المعمارية والبلوبرينت: نظام ولوحة تحكم ذكية لتحليل واستخراج وتعديل المستندات
+# وثيقة المعمارية والبلوبرينت: نظام YMG
 
 **الشعار/الوصف المختصر**: *استخراج وتحليل وتعديل المستندات بذكاء مع تعلم تراكمي*
 

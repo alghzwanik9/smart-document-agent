@@ -1,4 +1,4 @@
-"""Yahya Intelligent Office System API Router (Taif University HR).
+"""YMG System API Router.
 Protected by X-API-Key authentication.
 Provides:
 - POST /yahya/intake/evaluate (deterministic intake routing)
@@ -157,7 +157,7 @@ def create_case_endpoint(
         session.flush()
 
         # Create initial EV-001 event
-        initial_desc = body.initial_event_description or "تسجيل وقيد المعاملة في نظام يحيى الذكي"
+        initial_desc = body.initial_event_description or "تسجيل وقيد المعاملة في نظام YMG"
         initial_event = CaseEvent(
             case_id=case_id,
             ev_id=generate_event_id(session, case_id, resync=resync),
@@ -389,7 +389,7 @@ def sync_export(
     if format == "json":
         data = {
             "exported_at": exported_at,
-            "system": "Yahya Intelligent Office System — Taif University HR",
+            "system": "YMG System",
             "persons_count": len(persons),
             "cases_count": len(all_cases),
             "persons": [
@@ -444,7 +444,7 @@ def sync_export(
 
     # Format Markdown
     lines = [
-        "# سجل نظام يحيى الذكي للإدارة — جامعة الطائف",
+        "# سجل نظام YMG للإدارة",
         f"**تاريخ التصدير**: {exported_at}",
         f"**إجمالي ملفات الموظفين (PER)**: {len(persons)}",
         f"**إجمالي المعاملات المقيدة (CASE)**: {len(all_cases)}",
