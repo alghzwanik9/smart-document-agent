@@ -14,6 +14,7 @@ from document_processing.ocr import make_ocr, with_vlm_fallback
 from feedback_loop.case_precedents import PrecedentStore
 from feedback_loop.chroma_db import CorrectionStore
 from feedback_loop.learning_agent import LearningAgent
+from services.privacy import protect_access_log
 
 
 def create_app(settings: Settings | None = None, extractor=None, ocr_page=None, learning=None,
@@ -21,6 +22,7 @@ def create_app(settings: Settings | None = None, extractor=None, ocr_page=None, 
     """`extractor`, `ocr_page`, `learning`, `layouts`, `precedents` and `draft_llm` can be replaced (tests do); by default
     they come from the settings. Without a configured local model the draft assistant writes its drafts by template."""
     settings = settings or load_settings()
+    protect_access_log()      # a national ID typed into a GET query must not reach the access log
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

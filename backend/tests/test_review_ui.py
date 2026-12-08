@@ -45,8 +45,8 @@ def ui(settings, precedents, monkeypatch):
         yield client, lambda: AppTest.from_file(str(VIEW), default_timeout=60).run()
 
 
-def upload_letter(client, domain="LEG", subject=SUBJECT, name="فهد العتيبي") -> int:
-    draft = IntakeDraftExtraction(domain=domain, full_name=name, subject=subject, confidence=0.99)
+def upload_letter(client, domain="LEG", subject=SUBJECT, name="فهد العتيبي", national_id=None) -> int:
+    draft = IntakeDraftExtraction(domain=domain, full_name=name, subject=subject, confidence=0.99, national_id=national_id)
     client.app.state.extractor.drafts, client.app.state.extractor.intake_draft = [], draft
     reply = client.post("/documents/upload", params={"auto_intake": True},
                         files={"file": (f"{subject}.docx", _non_tabular_docx_bytes(subject))}, headers=HEADERS)
@@ -450,3 +450,107 @@ def test_the_queue_picks_among_several_documents(ui):
     page.selectbox(key="queue_pick").set_value(second).run()
     assert page.button(key=f"queue-doc-{second}:generate")
     assert not [b for b in page.button if b.key == f"queue-doc-{first}:generate"]
+
+
+# ---------------------------------------------------------------------- a national ID is never sent in the search
+def test_a_national_id_typed_into_the_search_is_not_sent_and_a_warning_shows(ui, monkeypatch):
+    client, open_page = ui
+    from utils import strings
+    sent: list[str] = []
+    real_request = client.request
+
+    def spy(method, url, *args, **kwargs):
+        if "/yahya/search" in str(url):
+            sent.append(str(kwargs.get("params")))
+        return real_request(method, url, *args, **kwargs)
+
+    monkeypatch.setattr(client, "request", spy)
+    page = open_page()
+    page.text_input[-1].set_value("1098765432").run()
+    assert not page.exception, page.exception
+    assert strings.SEARCH_NATIONAL_ID_WARNING in texts(page)
+    assert sent == []
+    page.text_input[-1].set_value("LEG-2026-418").run()      # an ordinary query still goes out
+    assert sent and "LEG-2026-418" in sent[0] and strings.SEARCH_NATIONAL_ID_WARNING not in texts(page)
+
+
+def test_the_frontend_and_backend_agree_on_what_a_national_id_looks_like(monkeypatch):
+    monkeypatch.syspath_prepend(str(FRONTEND))
+    from utils.api_client import looks_like_national_id as frontend_says
+    from services.privacy import looks_like_national_id as backend_says
+    for text in ("1098765432", "2 098 765 432", "١٠٩٨٧٦٥٤٣٢", "3098765432", "109876543", "10987654321", "LEG-2026-418", "", "رقمي 1098765432 شكراً"):
+        assert frontend_says(text) == backend_says(text), text
+
+
+# ---------------------------------------------------------------------- the draft's national ID is a hash, never shown
+def test_a_draft_with_a_national_id_fills_nothing_in_the_field_and_the_hash_goes_with_the_evaluation(ui):
+    import hashlib
+    from database.models import PersonRecord
+    from utils import strings
+    client, open_page = ui
+    nid = "1098765432"
+    nid_hash = hashlib.sha256(nid.encode()).hexdigest()
+    with client.app.state.db.session() as session:        # a person who is known only by the ID, under another name
+        session.add(PersonRecord(per_id="PER-0042", full_name="اسم سابق مختلف", national_id_hash=nid_hash))
+        session.commit()
+    upload_letter(client, national_id=nid)
+
+    page = evaluated(open_page)
+
+    assert page.text_input(key="intake_nid").value == ""
+    assert strings.INTAKE_NID_FROM_DOCUMENT in texts(page)
+    assert page.session_state["last_eval_payload"]["national_id_hash"] == nid_hash
+    assert page.session_state["last_eval_payload"]["national_id"] is None
+    assert page.session_state["last_eval_result"]["person"]["per_id"] == "PER-0042"
+    assert nid not in texts(page) and nid not in str(page.session_state["_loaded_intake_draft"])
+
+
+def test_an_id_typed_by_the_user_replaces_the_one_from_the_document(ui):
+    client, open_page = ui
+    upload_letter(client, national_id="1098765432")
+    page = open_page()
+    page.checkbox[0].check().run()
+    page.text_input(key="intake_nid").set_value("2000000001")
+    next(b for b in page.button if b.label == EVALUATE).click().run()
+    payload = page.session_state["last_eval_payload"]
+    assert payload["national_id"] == "2000000001" and payload["national_id_hash"] is None
+
+
+# ---------------------------------------------------------------------- the upload box
+def test_the_upload_asks_for_the_intake_decision_by_default(ui):
+    client, _ = ui
+    from utils.api_client import ApiClient
+    api = ApiClient("http://testserver", API_KEY, client=client)
+    client.app.state.extractor.drafts = []
+    client.app.state.extractor.intake_draft = IntakeDraftExtraction(domain="COR", full_name="س", subject="خطاب", confidence=0.99)
+
+    accepted = api.upload("a.docx", _non_tabular_docx_bytes("خطاب جديد"))
+
+    assert accepted["duplicate"] is False
+    assert client.get(f"/documents/{accepted['document_id']}/intake-draft", headers=HEADERS).json()["auto_intake"] is True
+
+
+def test_a_duplicate_upload_says_which_document_already_holds_the_file(ui, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from components import upload_widget
+    from utils import strings
+    client, _ = ui
+    from utils.api_client import ApiClient
+    api = ApiClient("http://testserver", API_KEY, client=client)
+    client.app.state.extractor.drafts = []
+    client.app.state.extractor.intake_draft = IntakeDraftExtraction(domain="COR", full_name="س", subject="خطاب", confidence=0.99)
+    data = _non_tabular_docx_bytes("خطاب مكرر")
+    first = api.upload("a.docx", data)["document_id"]
+
+    shown: list[tuple[str, str]] = []
+    note = lambda kind: (lambda message, *a, **k: shown.append((kind, message)))
+    fake = SimpleNamespace(
+        subheader=lambda *a, **k: None, form=lambda *a, **k: nullcontext(), warning=note("warning"),
+        file_uploader=lambda *a, **k: [SimpleNamespace(name="again.docx", getvalue=lambda: data)],
+        form_submit_button=lambda *a, **k: True, success=note("success"), info=note("info"), error=note("error"))
+    monkeypatch.setattr(upload_widget, "st", fake)
+
+    assert upload_widget.render_upload(api) is True
+    assert shown == [("info", strings.UPLOAD_DUPLICATE.format(name="again.docx", document_id=first))]
+

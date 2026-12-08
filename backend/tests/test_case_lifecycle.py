@@ -68,6 +68,21 @@ def test_an_unknown_case_is_404_and_an_empty_reason_is_refused(client):
     assert client.get(f"/yahya/cases/{case_id}", headers=HEADERS).json()["status"] == "NEW"
 
 
+@pytest.mark.parametrize("blank", ["   ", "\t\n", " "])
+def test_a_reason_of_only_whitespace_is_refused_and_changes_nothing(client, precedents, blank):  # noqa: F811
+    case_id = new_case(client, "صرف بدل سكن متأخر")
+    reply = close(client, case_id, reason=blank)
+    assert reply.status_code == 422
+    assert client.get(f"/yahya/cases/{case_id}", headers=HEADERS).json()["status"] == "NEW"
+    assert len(events(client, case_id)) == 1 and precedents.count() == 0
+
+
+def test_the_stored_reason_is_trimmed(client):
+    case_id = new_case(client, "صرف بدل سكن متأخر")
+    assert close(client, case_id, reason="  صُرفت  ").json()["close_reason"] == "صُرفت"
+    assert events(client, case_id)[-1].reason == "صُرفت"
+
+
 def test_closing_requires_the_api_key(client):
     case_id = new_case(client, "صرف بدل سكن متأخر")
     assert client.post(f"/yahya/cases/{case_id}/close", json={"reason": "x"}).status_code in (401, 403)

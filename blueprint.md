@@ -268,7 +268,7 @@ skills: ["smart-document-agent-conventions", "impeccable", "developing-with-stre
 
 | الطريقة | المسار | الوصف | الجداول | نموذج الطلب |
 | :--- | :--- | :--- | :--- | :--- |
-| **POST** | `/documents/upload` | رفع مستند وحفظ أصله وبدء معالجته في الخلفية؛ يعيد 202 مع `document_id` والحالة `pending`. | documents | `multipart/form-data with file` |
+| **POST** | `/documents/upload` | رفع مستند وحفظ أصله وبدء معالجته في الخلفية؛ يعيد 202 مع `document_id` والحالة `pending`. المعامل `auto_intake=true` يقيّم الاستقبال ويحفظ قرار السياسة. الملف المرفوع سابقاً يعيد 200 و`duplicate: true`؛ ومع `auto_intake=true` يُستكمل في الخلفية قرار مستند مكتمل ليس له قرار (الخطوة 8). | documents | `multipart/form-data with file` |
 | **GET** | `/documents` | قائمة المستندات وحالتها، مع الترقيم بـ `page` و`page_size`. | documents | - |
 | **GET** | `/documents/{document_id}` | تفاصيل مستند وحالته (تستطلعه الواجهة أثناء المعالجة). | documents | - |
 | **DELETE** | `/documents/{document_id}` | حذف المستند وملفه الأصلي وحقوله المستخرجة. | documents، extracted_fields | - |
@@ -574,3 +574,20 @@ skills: ["smart-document-agent-conventions", "impeccable", "developing-with-stre
 - **التبويب:** «طابور المراجعة البشرية» ثاني تبويب في صفحة نظام YMG: عدّاد وجدول بالمستندات المنتظرة وأسباب تحويلها بالعربية، ثم قائمة لاختيار مستند تُفتح له لوحة المراجعة نفسها (`render_review_panel`، مفتاحها `queue-doc-{id}`) من مسودة الاستقبال المحفوظة، فلا حاجة لإعادة رفع المستند أو تقييمه. توليد المسودة لا يكتب شيئاً، والاعتماد يكتب حدثاً بشرياً مختوماً بـ `document_id` فيخرج المستند من الطابور وتظهر رسالة «تمت معالجة المستند». يغطي المستندات المرفوعة يدوياً أو عبر الاستقبال الآلي و`n8n` في مكان واحد.
 - **الاختبارات:** `tests/test_review_queue.py` (11)، وتوسعة `test_case_lifecycle.py` و`test_review_ui.py`. النتيجة: **542 passed**.
 - **التاريخ:** 2026-12-07
+
+### الخطوة 8: استكمال قرار الاستقبال للملف المكرر وإخراج الهوية من مسودة الاستقبال (قرارات المستخدم المعتمدة)
+
+- **الواجهة ترفع بـ `auto_intake=true` افتراضياً:** `ApiClient.upload(filename, data, auto_intake=True)`، ومكوّن الرفع يستعمله. هذا آمن لأن `auto_intake` يحفظ التقييم وقرار السياسة فقط ولا يقيّد قضية؛ الاعتماد يبقى بشرياً.
+- **الملف المكرر بلا قرار:** عند `duplicate: true` مع `auto_intake=true` وكان المستند السابق `completed` وليس له قرار سياسة (`policy_json` فارغ أو لا مسودة له)، تُجدول مهمة خلفية `ensure_intake_decision` ولا يُعاد تحليل الملف ولا يُستدعى النموذج اللغوي:
+  - **جدولي (له `extracted_fields` ولا مسودة):** تُبنى المسودة والتقييم والقرار من `extracted_fields` بقيمها المصحَّحة (`corrected_value` إن وُجد)، فلا تُنسخ حقول ولا تضيع تصحيحات.
+  - **غير جدولي (له مسودة بلا `evaluation_json`/`policy_json`):** تُشغَّل `evaluate_intake` و`evaluate_policy_gate` على المسودة المخزَّنة فقط، وتُضبط `auto_intake=true` عليها.
+  - المهمة متكافئة (idempotent): مستند له قرار سياسة لا يُمس. مستند `pending` أو `processing` لا يُستكمل (سيُعالَج بقرار الرفع الأول). الاستجابة تبقى 200 بـ `duplicate: true` دون تغيير في المخطط، فسلوك n8n كما هو.
+  - تُعاد إشارة `vlm_reread` من `documents.review_flag` (مرفوعة دون سبب ثقة OCR)، وثقة OCR من `documents.ocr_confidence`.
+- **إشعار التكرار في الواجهة:** عند `duplicate: true` يعرض مكوّن الرفع «الملف مرفوع سابقاً كمستند #N» بدل رسالة النجاح العادية (`strings.UPLOAD_DUPLICATE`).
+- **الهوية الوطنية لا تُخزَّن ولا تُعاد نصاً في مسودة الاستقبال:** يُحسب `sha256` للهوية المستخرجة قبل الحفظ ويُخزَّن في العمود الجديد `document_intake_drafts.national_id_hash`؛ العمود القديم `national_id` يُفرَّغ ولا يُكتب فيه شيء بعد الآن. `GET /documents/{id}/intake-draft` يعيد `national_id_hash` ولا يعيد `national_id`.
+  - `IntakeEvaluationRequest` و`CaseCreateRequest` يقبلان حقلاً اختيارياً `national_id_hash` (64 خانة ست عشرية). المطابقة وإنشاء `PersonRecord.national_id_hash` يستعملانه عند غياب `national_id`؛ ومع وجودهما معاً تُحسب التجزئة من `national_id` المُدخَل.
+  - ترقية قاعدة موجودة: عند الإقلاع يُنقل كل `national_id` صريح في `document_intake_drafts` إلى `national_id_hash` (إن لم يكن مملوءاً) ثم يُفرَّغ العمود، فلا يبقى رقم صريح في SQLite.
+  - الواجهة: لا تُعبَّأ خانة الهوية من المسودة؛ يظهر تنبيه أن الهوية محفوظة مشفّرة، وتُمرَّر التجزئة في طلب التقييم وإنشاء القضية ما لم يكتب المستخدم هوية بنفسه.
+  - تنبيه: تجزئة رقم من 10 خانات قابلة للتخمين بالقوة الغاشمة؛ التجزئة هي الصيغة المخزَّنة المعتمدة أصلاً في `person_records`، فلا يضيف إعادتها لمستدعٍ يملك `X-API-Key` تسريباً جديداً، لكنها ليست إخفاءً مطلقاً. ملح/HMAC بمفتاح سري قرار مستقبلي يحتاج ترحيل كل التجزئات.
+- **الاختبارات:** `tests/test_intake_step8.py` (17)، وتوسعة `test_review_ui.py` و`test_deployment.py` (سير n8n يمرّر `national_id_hash`). النتيجة: **578 passed**.
+- **التاريخ:** 2026-12-08

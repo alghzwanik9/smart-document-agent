@@ -5,9 +5,13 @@ through here first: `redact_national_ids` replaces it, `looks_like_national_id` 
 """
 from __future__ import annotations
 
+import hashlib
+import logging
 import re
+from urllib.parse import quote, unquote_plus
 
 REDACTED = "[هوية]"
+LOG_REDACTED = "[redacted-id]"      # ASCII: a console that cannot encode Arabic (cp1252) would otherwise drop the line
 
 # A Saudi national ID or iqama: ten digits, the first a 1 or a 2. Separators inside it ('1 234 567 890') do not hide it.
 _NATIONAL_ID = re.compile(r"(?<![\d٠-٩۰-۹])[12١٢۱۲](?:[\s\-]?[\d٠-٩۰-۹]){9}(?![\d٠-٩۰-۹])")
@@ -24,5 +28,44 @@ def looks_like_national_id(value: str | None) -> bool:
     return bool(value) and _NATIONAL_ID.search(value) is not None
 
 
+NATIONAL_ID_HASH = re.compile(r"[0-9a-f]{64}")
+
+
+def hash_national_id(value: str | None) -> str | None:
+    """The sha256 a national ID is stored and matched by (`PersonRecord.national_id_hash`); None for a blank value."""
+    text = (value or "").strip()
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
+
+
 def is_national_id_field(field_name: str | None) -> bool:
     return (field_name or "").strip().lower() in _NATIONAL_ID_FIELDS
+
+
+def redact_request_target(target: str) -> str:
+    """A request path with its query string, as an access log would print it, with any national ID in it replaced. It is
+    looked for after URL decoding (Arabic-Indic digits and `+` or `%20` separators included); a target without one comes
+    back exactly as it came."""
+    decoded = unquote_plus(target)
+    redacted = _NATIONAL_ID.sub(LOG_REDACTED, decoded)
+    if redacted == decoded:
+        return target
+    # Encoded again: decoded text could forge a log line (newline) or be an Arabic one a cp1252 console cannot print.
+    return quote(" ".join(redacted.splitlines()), safe="/?&=:[]-_.~,;@+")
+
+
+class RedactAccessLog(logging.Filter):
+    """For the `uvicorn.access` logger: its record carries `(client, method, full_path, http_version, status)`, and the
+    full path holds the query string, so `GET /yahya/search?q=<national id>` would write the ID into the log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            record.args = (*args[:2], redact_request_target(args[2]), *args[3:])
+        return True
+
+
+def protect_access_log() -> None:
+    """Puts `RedactAccessLog` on the uvicorn access logger once (idempotent: `create_app` may run many times)."""
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, RedactAccessLog) for f in access.filters):
+        access.addFilter(RedactAccessLog())

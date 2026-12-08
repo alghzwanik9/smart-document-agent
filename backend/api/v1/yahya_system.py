@@ -15,7 +15,6 @@ Provides:
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import hashlib
 import random
 import time
 from typing import Callable, Iterator, Literal, TypeVar
@@ -54,6 +53,7 @@ from database.models import (
     PersonRecord,
 )
 from services.precedents import sync_closed_cases
+from services.privacy import hash_national_id
 from services.intake_matcher import (
     calculate_statutory_priority,
     evaluate_intake,
@@ -125,6 +125,7 @@ def create_case_endpoint(
                     employee_number=body.employee_number,
                     full_name=body.full_name or "موظف غير مسمى",
                     national_id=body.national_id,
+                    national_id_hash=body.national_id_hash,
                     subject=body.subject,
                     reference_number=body.reference_number,
                     monetary_amount=body.monetary_amount,
@@ -136,11 +137,7 @@ def create_case_endpoint(
             else:
                 # Create new person
                 per_id = generate_person_id(session, resync=resync)
-                nid_hash = (
-                    hashlib.sha256(body.national_id.strip().encode("utf-8")).hexdigest()
-                    if body.national_id and body.national_id.strip()
-                    else None
-                )
+                nid_hash = hash_national_id(body.national_id) or body.national_id_hash
                 person = PersonRecord(
                     per_id=per_id,
                     employee_number=body.employee_number.strip() if body.employee_number else None,
@@ -331,16 +328,19 @@ def close_case(
         if case.status == "CLS":
             raise HTTPException(status_code=409, detail="Case is already closed")
 
+        reason = body.reason.strip()
+        if not reason:      # the closing reason becomes the precedent text: blank is as bad as missing
+            raise HTTPException(status_code=422, detail="A closing reason is required")
         previous = case.status
         case.status = "CLS"
-        case.close_reason = body.reason.strip()
+        case.close_reason = reason
         session.add(new_case_event(
             session, case_id,
             event_type="STATUS_CHANGE",
-            description=f"إغلاق المعاملة: {case.close_reason}",
+            description=f"إغلاق المعاملة: {reason}",
             old_value=previous,
             new_value="CLS",
-            reason=case.close_reason,
+            reason=reason,
             actor=body.actor,
             document_id=body.document_id if body.document_id is not None else case.document_id,
             resync=resync,

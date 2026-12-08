@@ -332,7 +332,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ {\n  \"employee_number\": $json.employee_number,\n  \"full_name\": $json.full_name || \"موظف غير مسمى\",\n  \"national_id\": $json.national_id,\n  \"subject\": $json.subject || (\"معاملة مستند #\" + $json.document_id),\n  \"domain\": $json.domain,\n  \"priority\": $json.evaluation?.suggested_priority || \"P2\",\n  \"statutory_deadline\": $json.statutory_deadline,\n  \"reference_number\": $json.reference_number,\n  \"monetary_amount\": $json.monetary_amount,\n  \"document_id\": $json.document_id,\n  \"initial_event_description\": \"قيد آلي عبر بوابة السياسات (n8n)\",\n  \"actor\": \"agent\",\n  \"policy_version\": $json.policy.policy_version,\n  \"confidence\": $json.confidence\n} }}",
+        "jsonBody": "={{ {\n  \"employee_number\": $json.employee_number,\n  \"full_name\": $json.full_name || \"موظف غير مسمى\",\n  \"national_id_hash\": $json.national_id_hash,\n  \"subject\": $json.subject || (\"معاملة مستند #\" + $json.document_id),\n  \"domain\": $json.domain,\n  \"priority\": $json.evaluation?.suggested_priority || \"P2\",\n  \"statutory_deadline\": $json.statutory_deadline,\n  \"reference_number\": $json.reference_number,\n  \"monetary_amount\": $json.monetary_amount,\n  \"document_id\": $json.document_id,\n  \"initial_event_description\": \"قيد آلي عبر بوابة السياسات (n8n)\",\n  \"actor\": \"agent\",\n  \"policy_version\": $json.policy.policy_version,\n  \"confidence\": $json.confidence\n} }}",
         "options": {}
       },
       "id": "auto-register-case",

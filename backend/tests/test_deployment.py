@@ -94,6 +94,13 @@ def test_intake_starts_from_the_inbox_and_uploads_with_auto_intake():
     assert reachable(workflow, "Watch Local Inbox") >= {"Read File Binary", "Upload Document (auto_intake=true)"}
 
 
+def test_intake_registers_a_case_with_the_hash_of_the_national_id_never_the_digits():
+    """The intake draft carries only the sha256 of the ID, so the case body forwards that and nothing else of it."""
+    text = json.dumps(load(INTAKE), ensure_ascii=False)
+    assert "$json.national_id_hash" in text
+    assert "$json.national_id," not in text and "$json.national_id " not in text
+
+
 def test_intake_holds_no_policy_of_its_own():
     """The gate lives in the backend: n8n reads `policy.path` and nothing else about the decision."""
     workflow = load(INTAKE)

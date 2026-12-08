@@ -10,6 +10,7 @@ import re
 import uuid
 from collections import defaultdict
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Iterator, Sequence
 from urllib.parse import quote
 
@@ -29,6 +30,7 @@ from document_processing.llm_extractor import NUMERIC_FIELDS, cap_by_ocr
 from document_processing.table_extractor import run_deterministic_quality_checks
 from services.intake_matcher import evaluate_intake, new_case_event
 from services.policy_gate import evaluate_policy_gate, needs_ocr_review
+from services.privacy import hash_national_id
 
 # A document in one of these states already stands for its bytes; a failed one may be uploaded again.
 _DEDUP_STATUSES = ("pending", "processing", "completed")
@@ -94,6 +96,28 @@ def _payroll_warnings(drafts) -> list[ValidationWarning]:
     return warnings + run_deterministic_quality_checks(records)
 
 
+def _decide(session: Session, document: Document, intake_draft: IntakeDraftExtraction, national_id_hash: str | None,
+            payroll_warnings: Sequence, vlm_reread: bool) -> tuple[str, str]:
+    """The evaluation and the policy decision for an intake, as the JSON that is stored. Deterministic: no model is asked.
+    The national ID is only ever looked at through its hash."""
+    eval_req = IntakeEvaluationRequest(
+        employee_number=intake_draft.employee_number,
+        full_name=intake_draft.full_name or "غير محدد",
+        national_id_hash=national_id_hash,
+        subject=intake_draft.subject or document.filename,
+        reference_number=intake_draft.reference_number,
+        monetary_amount=intake_draft.monetary_amount,
+        statutory_deadline=intake_draft.statutory_deadline,
+        domain=intake_draft.domain,
+        document_id=document.id,
+    )
+    eval_result = evaluate_intake(session, eval_req)
+    policy = evaluate_policy_gate(eval_result, intake_draft.confidence, payroll_warnings,
+                                  intake_draft.domain, intake_draft.monetary_amount,
+                                  ocr_confidence=document.ocr_confidence, vlm_reread=vlm_reread)
+    return json.dumps(eval_result.model_dump(mode="json"), ensure_ascii=False), policy.model_dump_json()
+
+
 def _save_intake_draft(
     session: Session,
     document: Document,
@@ -102,26 +126,12 @@ def _save_intake_draft(
     payroll_warnings: Sequence = (),
     vlm_reread: bool = False,
 ) -> None:
+    national_id_hash = hash_national_id(intake_draft.national_id)     # the digits go no further than this line
     evaluation_json: str | None = None
     policy_json: str | None = None
     if auto_intake:
-        eval_req = IntakeEvaluationRequest(
-            employee_number=intake_draft.employee_number,
-            full_name=intake_draft.full_name or "غير محدد",
-            national_id=intake_draft.national_id,
-            subject=intake_draft.subject or document.filename,
-            reference_number=intake_draft.reference_number,
-            monetary_amount=intake_draft.monetary_amount,
-            statutory_deadline=intake_draft.statutory_deadline,
-            domain=intake_draft.domain,
-            document_id=document.id,
-        )
-        eval_result = evaluate_intake(session, eval_req)
-        evaluation_json = json.dumps(eval_result.model_dump(mode="json"), ensure_ascii=False)
-        policy = evaluate_policy_gate(eval_result, intake_draft.confidence, payroll_warnings,
-                                      intake_draft.domain, intake_draft.monetary_amount,
-                                      ocr_confidence=document.ocr_confidence, vlm_reread=vlm_reread)
-        policy_json = policy.model_dump_json()
+        evaluation_json, policy_json = _decide(session, document, intake_draft, national_id_hash,
+                                               payroll_warnings, vlm_reread)
 
     session.add(
         DocumentIntakeDraft(
@@ -129,7 +139,7 @@ def _save_intake_draft(
             domain=intake_draft.domain,
             employee_number=intake_draft.employee_number,
             full_name=intake_draft.full_name,
-            national_id=intake_draft.national_id,
+            national_id_hash=national_id_hash,
             subject=intake_draft.subject,
             reference_number=intake_draft.reference_number,
             monetary_amount=intake_draft.monetary_amount,
@@ -205,6 +215,46 @@ def process_document(state, document_id: int, auto_intake: bool = False) -> None
         session.close()
 
 
+def ensure_intake_decision(state, document_id: int) -> None:
+    """For a document uploaded again with `auto_intake`: completes the decision the first upload did not make. Nothing is
+    read from the file again and no model is asked. A payroll sheet's draft is rebuilt from its extracted fields (a
+    correction wins over the original); any other document already has its draft, which is only evaluated. A document
+    that already has a policy decision is left as it is. Never raises."""
+    session = state.db.session()
+    try:
+        document = session.get(Document, document_id)
+        if document is None or document.status != "completed":
+            return
+        draft = document.intake_draft
+        if draft is not None and draft.policy_json:
+            return
+        # review_flag is "OCR in doubt or re-read by the vision model": what is left once the OCR part is taken away
+        vlm_reread = document.review_flag and not needs_ocr_review(document.ocr_confidence)
+        if draft is None:
+            if not document.fields:
+                return
+            rows = [SimpleNamespace(record_index=f.record_index, field_name=f.field_name, confidence=f.confidence,
+                                    value=(f.corrected_value if f.is_corrected else f.original_value) or "")
+                    for f in document.fields]
+            _save_intake_draft(session, document, _build_payroll_intake_draft(document, rows), True,
+                               _payroll_warnings(rows), vlm_reread)
+        else:
+            stored = IntakeDraftExtraction(
+                domain=draft.domain, employee_number=draft.employee_number, full_name=draft.full_name,
+                subject=draft.subject, reference_number=draft.reference_number,
+                monetary_amount=draft.monetary_amount, statutory_deadline=draft.statutory_deadline,
+                confidence=draft.confidence)
+            draft.evaluation_json, draft.policy_json = _decide(session, document, stored, draft.national_id_hash,
+                                                               (), vlm_reread)
+            draft.auto_intake = True
+        session.commit()
+    except Exception as exc:   # the type only: a message could carry document text
+        log.error("Completing the intake decision of document %s failed: %s", document_id, type(exc).__name__)
+        session.rollback()
+    finally:
+        session.close()
+
+
 def _mark_failed(session: Session, document_id: int, message: str) -> None:
     document = session.get(Document, document_id)
     if document is not None:    # it may have been deleted while it was being processed
@@ -231,6 +281,8 @@ def upload_document(request: Request, response: Response, background: Background
     )
     if earlier is not None:      # the same bytes again: link to the document that already stands for them
         response.status_code = 200
+        if auto_intake and earlier.status == "completed":
+            background.add_task(ensure_intake_decision, request.app.state, earlier.id)
         return UploadAccepted(document_id=earlier.id, status=earlier.status, duplicate=True)
 
     stored_name = f"{uuid.uuid4().hex}{extension}"
@@ -287,7 +339,7 @@ def get_intake_draft(document_id: int, session: Session = Depends(get_session)) 
         domain=draft.domain,
         employee_number=draft.employee_number,
         full_name=draft.full_name,
-        national_id=draft.national_id,
+        national_id_hash=draft.national_id_hash,
         subject=draft.subject,
         reference_number=draft.reference_number,
         monetary_amount=draft.monetary_amount,

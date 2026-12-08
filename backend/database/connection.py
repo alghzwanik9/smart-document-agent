@@ -5,6 +5,7 @@ from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from database.models import Base, PersonRecord, normalize_arabic
+from services.privacy import hash_national_id
 
 
 class Database:
@@ -73,15 +74,34 @@ class Database:
 
         if inspector.has_table("document_intake_drafts"):
             draft_cols = {col["name"] for col in inspector.get_columns("document_intake_drafts")}
-            if "policy_json" not in draft_cols:
-                with self.engine.begin() as conn:
+            with self.engine.begin() as conn:
+                if "policy_json" not in draft_cols:
                     conn.execute(text("ALTER TABLE document_intake_drafts ADD COLUMN policy_json TEXT"))
+                if "national_id_hash" not in draft_cols:
+                    conn.execute(text("ALTER TABLE document_intake_drafts ADD COLUMN national_id_hash TEXT"))
+            if "national_id" in draft_cols:
+                self._scrub_plain_national_ids()
 
         if inspector.has_table("feedback_loop"):
             fb_cols = {col["name"] for col in inspector.get_columns("feedback_loop")}
             if "verified" not in fb_cols:
                 with self.engine.begin() as conn:
                     conn.execute(text("ALTER TABLE feedback_loop ADD COLUMN verified BOOLEAN NOT NULL DEFAULT 1"))
+
+    def _scrub_plain_national_ids(self) -> None:
+        """Moves any national ID an older version stored as plain text in an intake draft into its sha256 and blanks the
+        column, then vacuums so the old pages do not keep the digits. Nothing is left to do on the next start."""
+        with self.engine.begin() as conn:
+            rows = conn.execute(text("SELECT id, national_id FROM document_intake_drafts WHERE national_id IS NOT NULL")).all()
+            for row_id, national_id in rows:
+                conn.execute(
+                    text("UPDATE document_intake_drafts SET national_id_hash = COALESCE(national_id_hash, :h), "
+                         "national_id = NULL WHERE id = :id"),
+                    {"h": hash_national_id(national_id), "id": row_id},
+                )
+        if rows and self.engine.dialect.name == "sqlite":
+            with self.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+                conn.execute(text("VACUUM"))
 
     def session(self) -> Session:
         return self._sessions()

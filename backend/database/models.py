@@ -104,7 +104,7 @@ class DocumentIntakeDraft(Base):
     domain: Mapped[str] = mapped_column(Text, nullable=False, default="COR")
     employee_number: Mapped[str | None] = mapped_column(Text, nullable=True)
     full_name: Mapped[str | None] = mapped_column(Text, nullable=True)
-    national_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    national_id_hash: Mapped[str | None] = mapped_column(Text, nullable=True)     # sha256: the ID itself is never stored
     subject: Mapped[str | None] = mapped_column(Text, nullable=True)
     reference_number: Mapped[str | None] = mapped_column(Text, nullable=True)
     monetary_amount: Mapped[float | None] = mapped_column(nullable=True)

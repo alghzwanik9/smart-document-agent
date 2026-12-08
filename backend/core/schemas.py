@@ -262,6 +262,7 @@ class CaseCreateRequest(BaseModel):
     employee_number: str | None = None
     full_name: str | None = None
     national_id: str | None = None
+    national_id_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")   # sha256 of an ID kept only hashed; `national_id` wins
     subject: str
     domain: str = "PAY"
     priority: str = "P2"
@@ -304,6 +305,7 @@ class IntakeEvaluationRequest(BaseModel):
     employee_number: str | None = None
     full_name: str
     national_id: str | None = None
+    national_id_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")   # sha256 of an ID kept only hashed; `national_id` wins
     subject: str
     reference_number: str | None = None
     monetary_amount: float | None = None
@@ -478,7 +480,7 @@ class DocumentIntakeDraftOut(BaseModel):
     domain: Literal["PAY", "LEG", "AUD", "COR"]
     employee_number: str | None = None
     full_name: str | None = None
-    national_id: str | None = None
+    national_id_hash: str | None = None      # the sha256 only: the ID itself is never stored or returned
     subject: str | None = None
     reference_number: str | None = None
     monetary_amount: float | None = None

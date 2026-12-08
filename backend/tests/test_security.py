@@ -53,3 +53,61 @@ def test_the_content_decides_not_only_the_name():
 ])
 def test_safe_filename(raw, expected):
     assert safe_filename(raw) == expected
+
+
+# ---------------------------------------------------------------------- national IDs never reach the access log
+import logging
+
+from main import create_app
+from services.privacy import LOG_REDACTED, redact_request_target
+
+NID = "1098765432"
+
+
+def log_like_uvicorn(target: str) -> str:
+    """Logs one access line the way uvicorn does (client, method, full path, http version, status) and returns it."""
+    lines: list[str] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+
+    access = logging.getLogger("uvicorn.access")
+    handler = Capture()
+    access.addHandler(handler)
+    try:
+        access.warning('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", target, "1.1", 200)
+    finally:
+        access.removeHandler(handler)
+    return lines[0]
+
+
+@pytest.mark.parametrize("target", [
+    f"/yahya/search?q={NID}",
+    "/yahya/search?q=1+098+765+432",
+    "/yahya/search?q=1%20098%20765%20432",
+    "/yahya/search?q=%D9%A1%D9%A0%D9%A9%D9%A8%D9%A7%D9%A6%D9%A5%D9%A4%D9%A3%D9%A2",    # the same ID in Arabic-Indic digits
+    f"/yahya/search?q=%D9%81%D9%87%D8%AF%20{NID}",
+])
+def test_the_access_log_hides_a_national_id_typed_into_a_query(target):
+    create_app()
+    line = log_like_uvicorn(target)
+    assert LOG_REDACTED in line and NID not in line and line.isascii()
+
+
+def test_a_request_without_an_id_is_logged_unchanged():
+    create_app()
+    line = log_like_uvicorn("/yahya/search?q=LEG-2026-418&limit=5")
+    assert "LEG-2026-418&limit=5" in line and LOG_REDACTED not in line
+    assert 'GET' in line and line.endswith("200")
+
+
+def test_a_decoded_id_cannot_forge_a_log_line():
+    assert "\n" not in redact_request_target(f"/yahya/search?q={NID}%0AINFO:%20forged")
+
+
+def test_the_filter_is_installed_once():
+    from services.privacy import RedactAccessLog, protect_access_log
+    for _ in range(3):
+        protect_access_log()
+    assert sum(isinstance(f, RedactAccessLog) for f in logging.getLogger("uvicorn.access").filters) == 1

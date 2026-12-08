@@ -23,8 +23,11 @@ def render_upload(client: ApiClient) -> bool:
     elif submitted:
         for file in files:
             try:
-                client.upload(file.name, file.getvalue())
-                st.success(strings.UPLOAD_OK.format(name=file.name))
+                accepted = client.upload(file.name, file.getvalue())
+                if accepted.get("duplicate"):
+                    st.info(strings.UPLOAD_DUPLICATE.format(name=file.name, document_id=accepted["document_id"]))
+                else:
+                    st.success(strings.UPLOAD_OK.format(name=file.name))
                 accepted_any = True
             except Unreachable:
                 st.error(strings.ERROR_UNREACHABLE.format(url=client.base_url))

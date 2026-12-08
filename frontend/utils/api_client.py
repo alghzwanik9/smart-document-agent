@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Literal, NotRequired, TypedDict
@@ -16,6 +17,18 @@ DRAFT_TIMEOUT_SECONDS = 180.0       # a draft may be written by the local model
 ReviewAction = Literal["link_existing", "open_new_case", "request_correction"]
 # The event a person's approval leaves on a case; a new case is opened with its ordinary INTAKE event.
 REVIEW_EVENT_TYPES = {"link_existing": "REVIEW_LINK", "request_correction": "REVIEW_CORRECTION"}
+
+
+# A Saudi national ID or iqama (ten digits, the first a 1 or a 2). The same pattern as `backend/services/privacy.py`: the
+# frontend image does not hold the backend code, and a test keeps the two in step.
+_DIGITS = r"\d" + chr(0x660) + "-" + chr(0x669) + chr(0x6F0) + "-" + chr(0x6F9)      # Latin, Arabic-Indic, Persian
+_FIRST_DIGITS = "12" + chr(0x661) + chr(0x662) + chr(0x6F1) + chr(0x6F2)             # a 1 or a 2 in each script
+_NATIONAL_ID = re.compile(rf"(?<![{_DIGITS}])[{_FIRST_DIGITS}](?:[\s\-]?[{_DIGITS}]){{9}}(?![{_DIGITS}])")
+
+
+def looks_like_national_id(text: str) -> bool:
+    """True when `text` is, or quotes, a national ID. Such a text is never sent in a GET query: a URL ends up in logs."""
+    return _NATIONAL_ID.search(text or "") is not None
 
 
 class DraftRequest(TypedDict):
@@ -83,8 +96,10 @@ class ApiClient:
             raise ApiError(response.status_code, detail if isinstance(detail, str) else str(detail))
         return response
 
-    def upload(self, filename: str, data: bytes) -> dict:
-        return self._request("POST", "/documents/upload", files={"file": (filename, data)}).json()
+    def upload(self, filename: str, data: bytes, auto_intake: bool = True) -> dict:
+        """`auto_intake` has the backend evaluate the intake and keep the policy decision; it registers no case."""
+        return self._request("POST", "/documents/upload", files={"file": (filename, data)},
+                             params={"auto_intake": "true" if auto_intake else "false"}).json()
 
     def list_documents(self, page: int = 1, page_size: int = 10) -> dict:
         return self._request("GET", "/documents", params={"page": page, "page_size": page_size}).json()

@@ -15,7 +15,7 @@ import streamlit as st
 
 from components.review_panel import reason_label, render_review_panel
 from utils import strings
-from utils.api_client import ApiClient, ApiError, Unreachable, shared_client
+from utils.api_client import ApiClient, ApiError, Unreachable, looks_like_national_id, shared_client
 from utils.rtl import inject_rtl
 
 inject_rtl()
@@ -28,6 +28,7 @@ def _case_body(res: dict, payload: dict, priority: str) -> dict:
         "employee_number": payload.get("employee_number"),
         "full_name": payload.get("full_name"),
         "national_id": payload.get("national_id"),
+        "national_id_hash": payload.get("national_id_hash"),
         "subject": payload["subject"],
         "domain": payload["domain"],
         "priority": priority,
@@ -36,6 +37,14 @@ def _case_body(res: dict, payload: dict, priority: str) -> dict:
         "monetary_amount": payload.get("monetary_amount"),
         "document_id": payload.get("document_id"),
     }
+
+
+def _draft_national_id_hash(document_id: int | None) -> str | None:
+    """The hash of the national ID the loaded document's draft holds (the draft never carries the ID itself)."""
+    draft = st.session_state.get("_loaded_intake_draft")
+    if not document_id or not draft or st.session_state.get("_loaded_intake_doc_id") != document_id:
+        return None
+    return draft.get("national_id_hash")
 
 
 def _render_intake_review(client: ApiClient, res: dict, payload: dict, priority: str) -> bool:
@@ -225,7 +234,7 @@ def render_yahya_view(client: ApiClient) -> None:
                     if draft:
                         st.session_state["intake_name"] = draft.get("full_name") or ""
                         st.session_state["intake_emp_no"] = draft.get("employee_number") or ""
-                        st.session_state["intake_nid"] = draft.get("national_id") or ""
+                        st.session_state["intake_nid"] = ""     # the draft holds only a hash: nothing to show or fill in
                         if draft.get("domain") in ("PAY", "LEG", "AUD", "COR"):
                             st.session_state["intake_domain"] = draft["domain"]
                         st.session_state["intake_subj"] = draft.get("subject") or ""
@@ -242,6 +251,8 @@ def render_yahya_view(client: ApiClient) -> None:
                                 parsed_deadline = None
                         st.session_state["intake_deadline"] = parsed_deadline
                 loaded_draft = st.session_state.get("_loaded_intake_draft")
+                if loaded_draft and loaded_draft.get("national_id_hash"):
+                    st.caption(strings.INTAKE_NID_FROM_DOCUMENT)
                 if loaded_draft:
                     conf = loaded_draft.get("confidence")
                     conf_text = f" (ثقة الاستخراج: {conf:.0%})" if isinstance(conf, (int, float)) else ""
@@ -301,6 +312,7 @@ def render_yahya_view(client: ApiClient) -> None:
                     "full_name": full_name.strip(),
                     "employee_number": employee_number.strip() if employee_number else None,
                     "national_id": national_id.strip() if national_id else None,
+                    "national_id_hash": _draft_national_id_hash(selected_doc_id) if not national_id.strip() else None,
                     "subject": subject.strip(),
                     "reference_number": reference_number.strip() if reference_number else None,
                     "monetary_amount": float(monetary_amount) if monetary_amount > 0 else None,
@@ -416,7 +428,9 @@ def render_yahya_view(client: ApiClient) -> None:
         if notice := st.session_state.pop("_status_notice", None):
             st.success(notice)
         search_q = st.text_input("نص البحث", placeholder="أدخل اسم الموظف، الرقم الوظيفي، رقم المعاملة، أو رقم المرجع...")
-        if search_q.strip():
+        if looks_like_national_id(search_q):
+            st.warning(strings.SEARCH_NATIONAL_ID_WARNING)
+        elif search_q.strip():
             try:
                 results = client.search_yahya(search_q.strip())
                 if not results:
