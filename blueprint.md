@@ -89,6 +89,7 @@ skills: ["smart-document-agent-conventions", "impeccable", "developing-with-stre
 | Relational DB | `SQLite عبر SQLAlchemy` | قاعدة بلا خادم تكفي مستخدماً واحداً، وSQLAlchemy تسهّل الانتقال إلى PostgreSQL لاحقاً. | PostgreSQL | كتابة متزامنة محدودة؛ تُضبط الاتصالات لتسمح بمهام الخلفية. |
 | Vector Store | `ChromaDB` | تخزين متجهات التصحيحات واسترجاع الأقرب منها للتعلم السياقي دون خادم. | Pinecone، Weaviate، pgvector | لا يناسب التوسع الكبير الموزع. |
 | LLM | `واجهة HTTP قابلة للضبط (المزود والنموذج من متغيرات البيئة)` | استخراج الحقول بمخطط محدد مع عدم ربط المشروع بمزود واحد: عميل `httpx` يتكلم بصيغة OpenAI chat completions التي يدعمها Gemini وGroq وOpenRouter وOllama، ويُضبط بـ `LLM_BASE_URL` و`LLM_MODEL` و`LLM_API_KEY`. | نموذج مفتوح المصدر محلي | التكلفة والاستجابة تعتمد على المزود، ومحتوى المستندات يغادر الجهاز إلا مع نموذج محلي. |
+| Local Agent | `openai-agents` فوق نموذج محلي (Ollama) | طبقة وكيل محادثة تستدعي أدوات النظام نفسه (فحص، ذاكرة التعلم، تصدير) مع موافقة بشرية قبل أي حفظ وتتبع معطَّل. | حلقة أدوات يدوية فوق `httpx` | تبعية إضافية ثقيلة نسبياً؛ النماذج الصغيرة قد تخطئ في اختيار الأداة، فالعمل الحاسم كله في الكود. |
 | Validation | `Pydantic` | مخطط الاستخراج والتحقق من ناتج الـ LLM وطلبات الـ API. | - | - |
 | Testing | `pytest + httpx` | اختبارات وحدات الاستخراج واختبارات تكامل لـ endpoints. | unittest | - |
 | Packaging | `Docker Compose` | تشغيل الخدمتين وTesseract بصورة موحدة. | تشغيل يدوي | - |
@@ -103,6 +104,12 @@ skills: ["smart-document-agent-conventions", "impeccable", "developing-with-stre
 ├── Dockerfile.backend
 ├── Dockerfile.frontend
 ├── backend/
+│   ├── agent/                  # الوكيل المحلي (الخطوة 11)
+│   │   ├── config.py
+│   │   ├── context.py
+│   │   ├── doc_agent.py
+│   │   ├── memory.py
+│   │   └── tools.py
 │   ├── api/
 │   │   └── v1/
 │   │       ├── analytics.py
@@ -124,9 +131,13 @@ skills: ["smart-document-agent-conventions", "impeccable", "developing-with-stre
 │   │   ├── pdf_parser.py
 │   │   ├── table_extractor.py
 │   │   └── word_parser.py
+│   ├── drafting/
+│   │   └── draft_assistant.py  # كان agents/ حتى الخطوة 11
 │   ├── feedback_loop/
 │   │   ├── chroma_db.py
 │   │   └── learning_agent.py
+│   ├── services/
+│   │   └── corrections.py      # تصحيح الحقل وفحوص الرواتب، مشتركة بين الـ API والوكيل
 │   ├── storage/
 │   ├── tests/
 │   ├── main.py
@@ -611,4 +622,18 @@ skills: ["smart-document-agent-conventions", "impeccable", "developing-with-stre
 - **مفتاح خاطئ أو مفقود:** قاعدة مجزّأة بمفتاح ترفض الإقلاع (`NationalIdKeyMismatch`) إن غاب المفتاح أو اختلف، لأن كل مطابقة بالهوية ستفشل بصمت وتُنشأ ملفات أشخاص مكررة. تدوير المفتاح غير مدعوم بعد (سؤال مفتوح، القسم 16).
 - **المسار في الكود:** كل جلسة من `Database` تحمل المفتاح في `session.info`، و`services.privacy.hash_national_id_for(session, value)` تجزّئ به في الاستقبال (`documents.py`) والمطابقة (`intake_matcher.py`) وإنشاء القضية (`yahya_system.py`). عقد الـ API لم يتغير: `national_id_hash` ما زال 64 خانة ست عشرية، والقيمة التي يعيدها `GET /documents/{id}/intake-draft` هي التجزئة بالمفتاح فتُقبل كما هي في التقييم وإنشاء القضية؛ تجزئة sha256 يحسبها عميل خارجي لم تعد تطابق. بهذا يُسدّ تنبيه الخطوة 8: التجزئة المعادة لم تعد قابلة للتخمين دون المفتاح.
 - **الاختبارات:** `tests/test_national_id_key.py` (12). النتيجة: **592 passed**.
+- **التاريخ:** 2026-12-22
+
+### الخطوة 11: طبقة الوكيل المحلي (openai-agents فوق Ollama) بأدوات مربوطة بمحرك النظام (قرارات المستخدم المعتمدة)
+
+- **التقنية:** أُضيفت `openai-agents` (0.29) و`openai` إلى `backend/requirements.txt` لطبقة وكيل محلية فقط؛ مسار الاستخراج ومساعد المسودات يبقيان على عميل `httpx` كما هما. التتبع معطَّل (`set_tracing_disabled(True)` و`OPENAI_AGENTS_DISABLE_TRACING=1`). اختار المستخدم «الخطة المعدّلة» بدل النص الحرفي لخطته (ذاكرة JSON منفصلة وأدوات بمسارات ملفات حرة) للأسباب أدناه.
+- **تعارض الاسم:** المكتبة تُستورد باسم `agents`، وكان المشروع يملك حزمة `backend/agents/` (مساعد المسودات) فتحجبها. نُقلت إلى `backend/drafting/` بمحتواها نفسه (سطرا استيراد في `api/v1/drafts.py` و`tests/test_drafts.py`)، والطبقة الجديدة في `backend/agent/`.
+- **النموذج:** `agent/config.py` يعيد استعمال `LLM_BASE_URL` و`LLM_MODEL` و`LLM_API_KEY` (الافتراضي `http://localhost:11434/v1` و`qwen2.5:7b` و`ollama`) عبر `AsyncOpenAI` داخل `OpenAIChatCompletionsModel`، ويرفض أي عنوان ليس على الجهاز أو شبكته الخاصة (`RemoteModelRefused`): loopback وعناوين خاصة وأسماء بلا نقطة مثل `ollama` فقط.
+- **الذاكرة هي تعلم النظام نفسه، لا ملف JSON:** `column_aliases` تُقرأ من مسميات `SYNONYMS` والتخطيطات في `layout_mappings` والمطابقة التقريبية (اقتراح غير مؤكد)، وتُكتب في التخطيط المخزَّن لجدول المستند. `value_mappings` تُقرأ من التصحيحات الموثَّقة في `feedback_loop` وتُكتب كتصحيح حقل عادي. ما يتعلمه الوكيل يغيّر الاستخراج التالي، وما تعلمه النظام يراه الوكيل.
+- **ترتيب ربط الأعمدة:** في `LLMExtractor._column_mapping` صار التخطيط المخزَّن يُفحص قبل المسميات، وإلا لما أثّر اسم عمود يحدده المستخدم في جدول تكفيه المسميات. لا يتغير سلوك البيانات القائمة: التخطيطات المخزَّنة لم تكن تُنشأ إلا لجداول لا تكفيها المسميات (البصمة نفسها = العناوين نفسها).
+- **الأدوات (`agent/tools.py`):** `list_documents_tool` و`inspect_document_tool` و`check_memory_tool` و`remember_correction_tool` و`run_payroll_check_tool` و`export_corrected_document_tool`. كلها تعمل على **رقم المستند** في النظام لا على مسار، فلا يقرأ النموذج ولا يكتب خارج مجلد التخزين. الهويات الوطنية تُحجب قبل وصول أي خلية للنموذج. الفحص والمجاميع بالكود (`services.corrections.payroll_warnings` و`parse_amount`) مع التصحيحات المعتمدة. التصدير عبر `export_document` إلى `storage/exports/` بصيغة الملف الأصلي، والأصل لا يُمس.
+- **موافقة بشرية:** `remember_correction_tool` و`export_corrected_document_tool` معرَّفتان بـ `needs_approval=True`، فيتوقف التشغيل حتى يوافق المستخدم (y/n في الطرفية)؛ بلا موافِق يُرفض الحفظ أو التصدير. الكتابة تمر بـ `services.corrections.apply_field_correction` نفسها التي يستعملها `PATCH` تصحيح الحقل (تحقق الأرقام، سجل التعلم، حدث `FIELD_UPDATE` للقضايا المرتبطة)، وقد فُصلت من `api/v1/documents.py` دون تغيير سلوكها.
+- **التشغيل:** من `backend/`: `python -m agent.doc_agent` (محادثة) أو `python -m agent.doc_agent "سؤال"`. داخل Docker: `docker compose exec backend python -m agent.doc_agent` بعد إعادة بناء الصورة.
+- **تحقق حي (Docker + GPU):** على Ollama المضيف بنموذج `qwen2.5-coder:7b` اختار الوكيل الأداة الصحيحة لكن النموذج كتب استدعاء الأداة نصاً لا استدعاءً منظماً. داخل Docker بنموذج `qwen2.5:7b` (`100% GPU`) نجح الاستدعاء المنظم فعلياً، وكشفت التجربة الأولى عن استدعاء النموذج التلقائي لسلسلة `inspect -> check -> export` دون طلب التصدير. بعد وضع `needs_approval=True` على `export_corrected_document_tool` وتشديد `INSTRUCTIONS` (الالتزام بأدوات السؤال فقط ومصطلحات الرواتب الدقيقة)، أعادت التجربة الحية: `inspect_doc1` (`10.89s`, أداة الفحص فقط)، `payroll_check_doc2` (`4.06s`, أداة الفحص فقط)، `check_memory` (`1.66s`, أداة الذاكرة فقط)، و`export_approval_gate` (`0.93s`, طلب الموافقة ولم ينشئ أي ملف عند الرفض).
+- **الاختبارات:** `tests/test_local_agent.py` (31) تشمل تشغيلاً كاملاً عبر `Runner` بنموذج مبرمج: رفض الحفظ أو التصدير لا يكتب شيئاً، والموافقة تحفظ، والأداة القرائية لا تطلب موافقة. النتيجة: **623 passed**.
 - **التاريخ:** 2026-12-22

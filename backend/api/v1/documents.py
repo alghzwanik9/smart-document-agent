@@ -8,35 +8,30 @@ import json
 import logging
 import re
 import uuid
-from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Iterator, Sequence
 from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, UploadFile
-from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from core.schemas import (DocumentIntakeDraftOut, DocumentOut, DocumentPage, ExtractedFieldOut, FieldCorrection,
-                          IntakeDraftExtraction, IntakeEvaluationRequest, IntakeEvaluationResult, PayrollRecord,
-                          PolicyDecision, UploadAccepted, ValidationWarning, format_amount, parse_amount)
+                          IntakeDraftExtraction, IntakeEvaluationRequest, IntakeEvaluationResult,
+                          PolicyDecision, UploadAccepted, parse_amount)
 from core.security import UploadRejected, require_api_key, safe_filename, validate_upload
-from database.models import CaseRecord, Document, DocumentIntakeDraft, ExtractedField
+from database.models import Document, DocumentIntakeDraft, ExtractedField
 from document_processing import ProcessingError, parse_document
 from document_processing.exporter import ExportError, export_document
-from document_processing.llm_extractor import NUMERIC_FIELDS, cap_by_ocr
-from document_processing.table_extractor import run_deterministic_quality_checks
-from services.intake_matcher import evaluate_intake, new_case_event
+from document_processing.llm_extractor import cap_by_ocr
+from services.intake_matcher import evaluate_intake
+from services.corrections import EXTRACTION_DOMAIN, InvalidCorrection, apply_field_correction, payroll_warnings
 from services.policy_gate import evaluate_policy_gate, needs_ocr_review
 from services.privacy import hash_national_id_for
 
 # A document in one of these states already stands for its bytes; a failed one may be uploaded again.
 _DEDUP_STATUSES = ("pending", "processing", "completed")
-
-# Payroll sheets are the PAY domain: their corrections are recorded under it and only it is offered back to the model.
-EXTRACTION_DOMAIN = "PAY"
 
 log = logging.getLogger("api.documents")
 
@@ -78,22 +73,6 @@ def _build_payroll_intake_draft(document: Document, drafts) -> IntakeDraftExtrac
         monetary_amount=amount,
         confidence=min((d.confidence for d in drafts if d.confidence is not None), default=None),
     )
-
-
-def _payroll_warnings(drafts) -> list[ValidationWarning]:
-    """The deterministic quality checks over the records the drafts describe (the extractor hands back fields only)."""
-    by_record: dict[int, dict[str, str]] = defaultdict(dict)
-    for d in drafts:
-        by_record[d.record_index][d.field_name] = d.value
-    records: list[PayrollRecord] = []
-    warnings: list[ValidationWarning] = []
-    for index, values in sorted(by_record.items()):
-        try:
-            records.append(PayrollRecord(**values))
-        except (ValidationError, ValueError):
-            warnings.append(ValidationWarning(warning_type="unreadable_record", record_index=index,
-                                              message="The record has a value that could not be read"))
-    return warnings + run_deterministic_quality_checks(records)
 
 
 def _decide(session: Session, document: Document, intake_draft: IntakeDraftExtraction, national_id_hash: str | None,
@@ -183,7 +162,7 @@ def process_document(state, document_id: int, auto_intake: bool = False) -> None
                 )
                 if auto_intake:
                     _save_intake_draft(session, document, _build_payroll_intake_draft(document, drafts), True,
-                                       _payroll_warnings(drafts), parsed.vlm_reread)
+                                       payroll_warnings(drafts), parsed.vlm_reread)
             else:
                 extract_intake_fn = getattr(state.extractor, "extract_intake_draft", None)
                 intake_draft = extract_intake_fn(parsed.text) if callable(extract_intake_fn) else None
@@ -237,7 +216,7 @@ def ensure_intake_decision(state, document_id: int) -> None:
                                     value=(f.corrected_value if f.is_corrected else f.original_value) or "")
                     for f in document.fields]
             _save_intake_draft(session, document, _build_payroll_intake_draft(document, rows), True,
-                               _payroll_warnings(rows), vlm_reread)
+                               payroll_warnings(rows), vlm_reread)
         else:
             stored = IntakeDraftExtraction(
                 domain=draft.domain, employee_number=draft.employee_number, full_name=draft.full_name,
@@ -358,40 +337,10 @@ def correct_field(document_id: int, field_id: int, body: FieldCorrection, reques
     field = session.get(ExtractedField, field_id)
     if field is None or field.document_id != document_id:
         raise HTTPException(status_code=404, detail="Field not found")
-    value = body.corrected_value.strip()
-    if field.field_name in NUMERIC_FIELDS and value:
-        try:
-            amount = parse_amount(value)
-        except ValueError:
-            amount = None
-        if amount is None:
-            raise HTTPException(status_code=422, detail=f"{field.field_name} must be a number")
-        value = format_amount(amount)
-    old_val = field.corrected_value if field.is_corrected else field.original_value
-    learning = request.app.state.learning
-    if value == (field.original_value or ""):       # the original put back: nothing is corrected any more
-        field.corrected_value, field.is_corrected = None, False
-        learning.forget_field(session, field.id)
-    else:
-        field.corrected_value, field.is_corrected = value, True
-        doc = field.document
-        doc_domain = doc.intake_draft.domain if doc and doc.intake_draft else EXTRACTION_DOMAIN
-        learning.record(session, field, verified=True, domain=doc_domain)
-
-    # Rule 7 Append-Only Audit Trail: link to CaseRecord if document is associated with any case
-    linked_cases = session.scalars(select(CaseRecord).where(CaseRecord.document_id == document_id)).all()
-    for case in linked_cases:
-        session.add(new_case_event(
-            session, case.case_id,
-            event_type="FIELD_UPDATE",
-            description=f"Updated extracted field '{field.field_name}'",
-            old_value=str(old_val) if old_val is not None else None,
-            new_value=str(value) if value is not None else None,
-            reason=body.reason or "Document field correction",
-            actor="human",
-            document_id=document_id,
-        ))
-
+    try:
+        apply_field_correction(session, request.app.state.learning, field, body.corrected_value, body.reason)
+    except InvalidCorrection as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     session.commit()
     return field
 

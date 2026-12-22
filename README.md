@@ -12,6 +12,20 @@ Copy `.env.example` to `.env`, set `API_KEY` and `NATIONAL_ID_HASH_KEY` (a rando
 **Payroll sheets are sensitive and their text is sent to the LLM provider you configure.** Nothing is sent until both
 `LLM_BASE_URL` and `LLM_MODEL` are set. For a model that stays on this machine, point them at Ollama.
 
+## Local agent (terminal)
+
+A chat agent that inspects, checks, corrects and exports documents already uploaded to the system, through the
+system's own code, with a local model only (LLM_BASE_URL must be on this machine or its private network; tracing is
+off). Saving a correction asks you to confirm it first.
+
+```
+cd backend
+python -m agent.doc_agent                       # conversation
+python -m agent.doc_agent "افحص المستند 1"       # one question
+```
+
+It needs a model that supports tool calls in Ollama, such as `qwen2.5:7b` (`qwen2.5-coder` writes the calls as text).
+
 ## Run with Docker
 
 ```

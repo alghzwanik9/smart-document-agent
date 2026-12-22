@@ -218,10 +218,8 @@ class LLMExtractor:
         """Which field each column holds, and whether that is trusted outright (it was matched by the titles)."""
         if not table.rows:
             return None, False
-        by_titles = map_by_synonyms(table.header)
-        if sufficient(by_titles):
-            sources["titles"] += 1
-            return by_titles, True
+        # A stored layout comes first: it is either learned for titles that alone did not suffice, or a column a person
+        # named through the local agent, which must win over the titles it corrects.
         stored = layouts.get(key) if layouts else None
         if stored is not None and len(stored) == len(table.header):
             if plausible(build_records(table, stored)):
@@ -229,6 +227,10 @@ class LLMExtractor:
                 sources["stored"] += 1
                 return stored, False
             layouts.discard(key)        # it no longer reads this layout well: ask again
+        by_titles = map_by_synonyms(table.header)
+        if sufficient(by_titles):
+            sources["titles"] += 1
+            return by_titles, True
         inferred = infer_mapping_by_arithmetic(table.header, table.rows)
         if inferred is not None and sufficient(inferred):
             inferred_rows = build_records(table, inferred)

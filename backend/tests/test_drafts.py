@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from agents.draft_assistant import (DraftContext, choose_action, enforce_citations, generate_draft,
+from drafting.draft_assistant import (DraftContext, choose_action, enforce_citations, generate_draft,
                                     names_unknown_case, read_only)
 from core.schemas import DraftResponseOut, FieldDraft, IntakeDraftExtraction
 from database.models import CaseEvent, CaseRecord

@@ -32,7 +32,7 @@ from services.intake_matcher import calculate_statutory_priority
 from services.policy_gate import POLICY_VERSION
 from services.privacy import redact_national_ids
 
-log = logging.getLogger("agents.draft_assistant")
+log = logging.getLogger("drafting.draft_assistant")
 
 Complete = Callable[[list[dict]], str]      # the chat model: messages in, the reply's text out
 

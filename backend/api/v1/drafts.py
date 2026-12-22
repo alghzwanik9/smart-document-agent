@@ -9,7 +9,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from agents.draft_assistant import (context_for_case, context_for_document, find_precedents, generate_draft,
+from drafting.draft_assistant import (context_for_case, context_for_document, find_precedents, generate_draft,
                                     read_only)
 from api.v1.yahya_system import get_session
 from core.schemas import DraftGenerateRequest, DraftResponseOut
