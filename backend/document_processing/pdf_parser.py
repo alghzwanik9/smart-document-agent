@@ -12,7 +12,7 @@ import pymupdf
 from document_processing import OcrPage, ParsedDocument, ProcessingError, ScannedPage, ocr_result
 
 MIN_TEXT_CHARS = 20     # a page with less text than this is an image of a page
-OCR_DPI = 200
+OCR_DPI = 250
 
 
 def parse_pdf(path: Path, ocr_page: OcrPage | None = None) -> ParsedDocument:

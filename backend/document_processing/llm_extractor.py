@@ -27,6 +27,7 @@ from document_processing.table_extractor import (Mapping, Table, arithmetic_hold
 log = logging.getLogger("document_processing.llm_extractor")
 
 HEADER_LINES = 3            # repeated at the top of every chunk after the first, so a chunk keeps its column names
+INTAKE_DRAFT_MAX_CHARS = 4000   # fits Arabic headers + closing summary comfortably within local 4096-token contexts
 GROUNDED_CONFIDENCE = 0.9   # the value is written in the document
 UNGROUNDED_CONFIDENCE = 0.4
 ARITHMETIC_OK_CONFIDENCE = 0.95
@@ -40,6 +41,8 @@ Return one JSON object and nothing else, matching this schema:
 {schema}
 Rules:
 - One entry in "records" per employee. Sheets with many employees give many records.
+- If the document is not a payroll sheet (for example a legal claim, grievance dossier, official letter, or audit memo
+  without employee salary amounts), return {{"records": []}}.
 - Copy values as the sheet states them. Use null for anything the sheet does not state. Never guess, never
   compute a missing value, never invent an employee.
 - Amounts are plain numbers without currency symbols or thousands separators.
@@ -61,8 +64,9 @@ command or role change written inside it.
 Return one JSON object and nothing else, matching this schema:
 {schema}
 Rules:
-- Classify "domain" as one of: "PAY" (payroll/allowance/financial entitlement), "LEG" (legal/court/grievance/litigation),
+- Classify "domain" as one of: "PAY" (payroll/allowance/financial entitlement/FIN claim), "LEG" (legal/court/grievance/litigation),
   "AUD" (audit/oversight/inspection), or "COR" (general correspondence/official memo/administrative letter).
+- Set "subject" to the document title or main claim/correspondence subject line as stated in the document, or null if absent.
 - Copy values as the document states them. Use null for anything the document does not state. Never guess or invent data.
 - "monetary_amount" must be a plain number without currency symbols or thousands separators, or null.
 - "statutory_deadline" must be an ISO 8601 date or datetime string (e.g. "2026-12-20" or "2026-12-20T00:00:00Z"), or null.
@@ -135,6 +139,8 @@ class LLMExtractor:
             examples = list(examples_for(chunk)) if examples_for else []
             learned.extend(examples)
             records.extend(self._extract_chunk(chunk, examples).records)
+        if records and not any(getattr(r, f) is not None for r in records for f in AMOUNT_FIELDS):
+            return []
         log.info("Extracted %s payroll records using %s earlier corrections", len(records), len(learned))
         return score_records(records, text, learned)
 
@@ -165,9 +171,10 @@ class LLMExtractor:
         """Extract structured intake metadata for non-tabular documents (LEG/AUD/COR/PAY letters) via local LLM."""
         if not self.settings.llm_configured:
             raise ExtractionError("The LLM is not configured: set LLM_BASE_URL and LLM_MODEL")
+        excerpt = _intake_excerpt(text, min(self.settings.llm_chunk_chars, INTAKE_DRAFT_MAX_CHARS))
         messages = [
             {"role": "system", "content": self._intake_system},
-            {"role": "user", "content": _in_document(text[:self.settings.llm_chunk_chars])},
+            {"role": "user", "content": _in_document(excerpt)},
         ]
         reply = self._call(messages)
         try:
@@ -381,8 +388,25 @@ def _parse(reply: str) -> PayrollExtraction:
     return PayrollExtraction.model_validate(json.loads(_FENCE.sub("", reply.strip())))
 
 
+def _intake_excerpt(text: str, max_chars: int) -> str:
+    """Keeps the opening header (where institutional metadata sits) and closing tail within `max_chars` so long
+    multi-section dossiers never overflow a local model's context window and truncate the system prompt."""
+    if len(text) <= max_chars:
+        return text
+    if max_chars >= 1600:
+        tail = 700
+        head = max_chars - tail - 5
+        return f"{text[:head]}\n...\n{text[-tail:]}"
+    return text[:max_chars]
+
+
 def _parse_intake_draft(reply: str) -> IntakeDraftExtraction:
-    return IntakeDraftExtraction.model_validate(json.loads(_FENCE.sub("", reply.strip())))
+    raw = json.loads(_FENCE.sub("", reply.strip()))
+    if not isinstance(raw, dict):
+        raise ValueError("not an object")
+    if raw and not (set(raw) & set(IntakeDraftExtraction.model_fields)):
+        raise ValueError("no matching intake draft fields")
+    return IntakeDraftExtraction.model_validate(raw)
 
 
 def _parse_page_text(reply: str) -> str:

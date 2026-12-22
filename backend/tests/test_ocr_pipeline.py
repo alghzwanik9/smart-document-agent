@@ -137,6 +137,38 @@ def test_a_missing_tesseract_is_reported_as_unavailable(monkeypatch):
         make_ocr("ara+eng")(png_of(page_with_lines()))
 
 
+def test_a_ruled_table_scan_is_reconstructed_with_pipe_separators(monkeypatch):
+    import pytesseract
+
+    page = Image.new("L", (600, 400), 255)
+    draw = ImageDraw.Draw(page)
+    for x in (50, 200, 400, 550):
+        draw.line((x, 80, x, 320), fill=0, width=2)
+    for y in (80, 160, 240, 320):
+        draw.line((50, y, 550, y), fill=0, width=2)
+
+    calls = []
+
+    def fake_table_ocr(image, lang=None, config="", output_type=None, **_):
+        calls.append(image.size)
+        if image.size == (600, 400):
+            return {
+                "text": ["ID", "Name", "Net", "E001", "Ahmed", "5300"],
+                "conf": [95, 95, 95, 92, 90, 94],
+                "block_num": [1] * 6, "par_num": [1] * 6, "line_num": [1, 1, 1, 2, 2, 2],
+                "left": [90, 260, 450, 90, 260, 450], "top": [110, 110, 110, 190, 190, 190],
+                "width": [30] * 6, "height": [20] * 6,
+            }
+        return {"text": [], "conf": [], "block_num": [], "par_num": [], "line_num": [],
+                "left": [], "top": [], "width": [], "height": []}
+
+    monkeypatch.setattr(pytesseract, "image_to_data", fake_table_ocr)
+    result = make_ocr("ara+eng")(png_of(page))
+    assert "ID | Name | Net" in result.text
+    assert "E001 | Ahmed | 5300" in result.text
+    assert result.confidence == pytest.approx((95 + 95 + 95 + 92 + 90 + 94) / 6 / 100)
+
+
 # ---------------------------------------------------------------------- routing to the vision model
 class Pages:
     """A fake OCR that reads every page with the same text and confidence, and a fake vision model."""

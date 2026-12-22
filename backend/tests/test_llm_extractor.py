@@ -307,3 +307,21 @@ def test_extract_intake_draft_fails_cleanly_when_unconfigured_or_twice_invalid()
     with pytest.raises(ExtractionError) as exc:
         extractor_for(provider).extract_intake_draft("خطاب سري")
     assert "secret" not in str(exc.value)
+
+
+def test_extract_intake_draft_caps_long_dossier_and_retries_unrelated_json_keys():
+    header = "الرقم المرجعي: FIN-2026-99412\nالاسم: طارق بن سعد القحطاني\n"
+    middle = "تفاصيل الفروقات والملاحق التحليلية المتكررة\n" * 400
+    tail = "خاتمة الملف والتوقيع المعتمد: EMP-99001"
+    dossier = header + middle + tail
+    provider = Provider(
+        chat_reply({"sections": [{"sectionNumber": 14, "title": "ملحق"}]}),
+        chat_reply({"domain": "PAY", "reference_number": "FIN-2026-99412", "employee_number": "EMP-99001",
+                    "full_name": "طارق بن سعد القحطاني", "monetary_amount": 185450, "confidence": 0.94}),
+    )
+    draft = extractor_for(provider).extract_intake_draft(dossier)
+    assert len(provider.requests) == 2
+    sent_user = provider.requests[0]["body"]["messages"][1]["content"]
+    assert len(sent_user) < 4200
+    assert "FIN-2026-99412" in sent_user and "EMP-99001" in sent_user
+    assert draft.domain == "PAY" and draft.reference_number == "FIN-2026-99412"
