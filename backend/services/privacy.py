@@ -1,11 +1,17 @@
 """Keeps national IDs out of every place that must never hold one in plain text: vector metadata, logs, model prompts.
 
-A national ID is stored only as the sha256 `national_id_hash` of `PersonRecord`. Anything else that may quote one passes
-through here first: `redact_national_ids` replaces it, `looks_like_national_id` lets a caller leave the value out.
+A national ID is stored only as the `national_id_hash` of `PersonRecord` (and of an intake draft). Anything else that may
+quote one passes through here first: `redact_national_ids` replaces it, `looks_like_national_id` lets a caller leave the
+value out.
+
+The hash is `HMAC-SHA256(NATIONAL_ID_HASH_KEY, sha256(id))` when the key is set, the bare `sha256(id)` when it is not. Ten
+digits can be guessed from a bare sha256 in minutes; without the key they cannot. Wrapping the sha256, instead of keying
+the ID itself, lets a database of bare hashes be moved to the key without knowing a single ID.
 """
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import re
 from urllib.parse import quote, unquote_plus
@@ -31,10 +37,30 @@ def looks_like_national_id(value: str | None) -> bool:
 NATIONAL_ID_HASH = re.compile(r"[0-9a-f]{64}")
 
 
-def hash_national_id(value: str | None) -> str | None:
-    """The sha256 a national ID is stored and matched by (`PersonRecord.national_id_hash`); None for a blank value."""
+NATIONAL_ID_KEY_INFO = "national_id_hash_key"     # where `Database` puts the key in each session's `info`
+
+
+def wrap_national_id_hash(digest: str, key: str) -> str:
+    """A bare sha256 of an ID turned into the keyed hash (unchanged without a key). The startup migration uses it alone."""
+    return hmac.new(key.encode("utf-8"), digest.encode("ascii"), hashlib.sha256).hexdigest() if key else digest
+
+
+def hash_national_id(value: str | None, key: str = "") -> str | None:
+    """The hash a national ID is stored and matched by (`PersonRecord.national_id_hash`); None for a blank value."""
     text = (value or "").strip()
-    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
+    return wrap_national_id_hash(hashlib.sha256(text.encode("utf-8")).hexdigest(), key) if text else None
+
+
+def hash_national_id_for(session, value: str | None) -> str | None:
+    """`hash_national_id` with the key of the database `session` belongs to: a hash only means something next to the
+    hashes it is compared with."""
+    return hash_national_id(value, session.info.get(NATIONAL_ID_KEY_INFO, ""))
+
+
+def national_id_key_fingerprint(key: str) -> str:
+    """A short check value for `key`, kept in the database so a changed or missing key is caught at startup instead of
+    silently failing every match. It reveals nothing usable of a random key of 32+ characters."""
+    return hmac.new(key.encode("utf-8"), b"national-id-hash-key-check", hashlib.sha256).hexdigest()[:16]
 
 
 def is_national_id_field(field_name: str | None) -> bool:

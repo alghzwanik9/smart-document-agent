@@ -46,6 +46,7 @@ services:
     environment:
       API_URL: http://backend:8000
       STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+      NATIONAL_ID_HASH_KEY: ""           # the backend's secret: env_file would otherwise hand it to every service
     depends_on:
       - backend
     ports:
@@ -71,6 +72,7 @@ services:
       N8N_TEMPLATES_ENABLED: "false"
       N8N_HIRING_BANNER_ENABLED: "false"
       N8N_PERSONALIZATION_ENABLED: "false"
+      NATIONAL_ID_HASH_KEY: ""           # the backend's secret; the workflows only forward hashes the backend made
     depends_on:
       - backend
     volumes:

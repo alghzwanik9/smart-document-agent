@@ -27,7 +27,7 @@ def create_app(settings: Settings | None = None, extractor=None, ocr_page=None, 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         settings.storage_dir.mkdir(parents=True, exist_ok=True)
-        app.state.db = Database(settings.db_url)
+        app.state.db = Database(settings.db_url, settings.national_id_hash_key)
         app.state.db.create_tables()
         app.state.layouts = layouts or LayoutStore(app.state.db)
         yield

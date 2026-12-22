@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 
@@ -14,6 +14,7 @@ DEFAULT_LEARNING_EXAMPLES = 5
 DEFAULT_LEARNING_MAX_DISTANCE = 0.35
 DEFAULT_DRAFT_PRECEDENTS = 3
 DEFAULT_DRAFT_MAX_DISTANCE = 0.75
+MIN_NATIONAL_ID_KEY_CHARS = 32
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class Settings:
     table_extraction: bool = True       # read payroll tables by code; off sends every sheet whole to the model
     draft_precedents: int = DEFAULT_DRAFT_PRECEDENTS            # closed cases a draft may be built from
     draft_max_distance: float = DEFAULT_DRAFT_MAX_DISTANCE      # farther than this a closed case is not a precedent
+    national_id_hash_key: str = field(default="", repr=False)   # secret for the keyed (HMAC) national-ID hash; empty keeps the plain sha256
 
     @property
     def precedents_dir(self) -> Path:
@@ -78,6 +80,14 @@ def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
     return default if not raw else raw not in ("0", "false", "no", "off")
 
 
+def _national_id_key(env: Mapping[str, str]) -> str:
+    key = env.get("NATIONAL_ID_HASH_KEY", "").strip()
+    if key and len(key) < MIN_NATIONAL_ID_KEY_CHARS:
+        raise ValueError(f"NATIONAL_ID_HASH_KEY must be at least {MIN_NATIONAL_ID_KEY_CHARS} characters "
+                         "(e.g. python -c \"import secrets; print(secrets.token_hex(32))\")")
+    return key
+
+
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     env = os.environ if env is None else env
     return Settings(
@@ -97,4 +107,5 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         table_extraction=_flag(env, "TABLE_EXTRACTION", True),
         draft_precedents=_number(env, "DRAFT_PRECEDENTS", DEFAULT_DRAFT_PRECEDENTS, int),
         draft_max_distance=_number(env, "DRAFT_MAX_DISTANCE", DEFAULT_DRAFT_MAX_DISTANCE, float),
+        national_id_hash_key=_national_id_key(env),
     )

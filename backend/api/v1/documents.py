@@ -30,7 +30,7 @@ from document_processing.llm_extractor import NUMERIC_FIELDS, cap_by_ocr
 from document_processing.table_extractor import run_deterministic_quality_checks
 from services.intake_matcher import evaluate_intake, new_case_event
 from services.policy_gate import evaluate_policy_gate, needs_ocr_review
-from services.privacy import hash_national_id
+from services.privacy import hash_national_id_for
 
 # A document in one of these states already stands for its bytes; a failed one may be uploaded again.
 _DEDUP_STATUSES = ("pending", "processing", "completed")
@@ -126,7 +126,7 @@ def _save_intake_draft(
     payroll_warnings: Sequence = (),
     vlm_reread: bool = False,
 ) -> None:
-    national_id_hash = hash_national_id(intake_draft.national_id)     # the digits go no further than this line
+    national_id_hash = hash_national_id_for(session, intake_draft.national_id)     # the digits go no further than this line
     evaluation_json: str | None = None
     policy_json: str | None = None
     if auto_intake:

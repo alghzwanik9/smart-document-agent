@@ -53,7 +53,7 @@ from database.models import (
     PersonRecord,
 )
 from services.precedents import sync_closed_cases
-from services.privacy import hash_national_id
+from services.privacy import hash_national_id_for
 from services.intake_matcher import (
     calculate_statutory_priority,
     evaluate_intake,
@@ -137,7 +137,7 @@ def create_case_endpoint(
             else:
                 # Create new person
                 per_id = generate_person_id(session, resync=resync)
-                nid_hash = hash_national_id(body.national_id) or body.national_id_hash
+                nid_hash = hash_national_id_for(session, body.national_id) or body.national_id_hash
                 person = PersonRecord(
                     per_id=per_id,
                     employee_number=body.employee_number.strip() if body.employee_number else None,

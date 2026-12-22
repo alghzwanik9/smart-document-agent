@@ -35,7 +35,7 @@ from database.models import (
     normalize_arabic,
 )
 from services.policy_gate import POLICY_VERSION
-from services.privacy import hash_national_id
+from services.privacy import hash_national_id_for
 
 
 def validate_case_status(status: str) -> bool:
@@ -277,7 +277,7 @@ def evaluate_intake(session: Session, request: IntakeEvaluationRequest) -> Intak
     # 1. Match Person
     matched_person: PersonRecord | None = None
     req_emp_no = (request.employee_number or "").strip()
-    req_nid_hash = hash_national_id(request.national_id) or request.national_id_hash
+    req_nid_hash = hash_national_id_for(session, request.national_id) or request.national_id_hash
 
     if req_emp_no:
         matched_person = session.scalar(

@@ -8,7 +8,7 @@ corrections), and phase 3 (learning from corrections, analytics), verified with 
 
 ## Configure
 
-Copy `.env.example` to `.env`, set `API_KEY`, and set `LLM_BASE_URL` and `LLM_MODEL` (and `LLM_API_KEY` if the provider needs one).
+Copy `.env.example` to `.env`, set `API_KEY` and `NATIONAL_ID_HASH_KEY` (a random secret of 32+ characters; keep a copy, the backend will not start without it once set), and set `LLM_BASE_URL` and `LLM_MODEL` (and `LLM_API_KEY` if the provider needs one).
 **Payroll sheets are sensitive and their text is sent to the LLM provider you configure.** Nothing is sent until both
 `LLM_BASE_URL` and `LLM_MODEL` are set. For a model that stays on this machine, point them at Ollama.
 

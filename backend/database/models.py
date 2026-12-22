@@ -104,7 +104,7 @@ class DocumentIntakeDraft(Base):
     domain: Mapped[str] = mapped_column(Text, nullable=False, default="COR")
     employee_number: Mapped[str | None] = mapped_column(Text, nullable=True)
     full_name: Mapped[str | None] = mapped_column(Text, nullable=True)
-    national_id_hash: Mapped[str | None] = mapped_column(Text, nullable=True)     # sha256: the ID itself is never stored
+    national_id_hash: Mapped[str | None] = mapped_column(Text, nullable=True)     # keyed hash: the ID itself is never stored
     subject: Mapped[str | None] = mapped_column(Text, nullable=True)
     reference_number: Mapped[str | None] = mapped_column(Text, nullable=True)
     monetary_amount: Mapped[float | None] = mapped_column(nullable=True)
@@ -150,6 +150,15 @@ class IdCounter(Base):
 
     scope: Mapped[str] = mapped_column(Text, primary_key=True)
     last_value: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class AppMeta(Base):
+    """Facts about the database itself, one value per key; today only which national-ID hash scheme its rows use."""
+
+    __tablename__ = "app_meta"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class PersonRecord(Base):
