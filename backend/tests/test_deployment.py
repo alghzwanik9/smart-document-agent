@@ -282,9 +282,10 @@ def test_the_services_that_read_documents_have_no_egress_and_no_published_port()
         assert "ports" not in services[name], name
 
 
-def test_only_the_two_user_interfaces_publish_a_port_and_n8n_only_on_loopback():
+def test_only_the_two_user_interfaces_publish_a_port_and_both_only_on_loopback():
     services = compose()["services"]
     assert {n for n, s in services.items() if "ports" in s} == {"frontend", "n8n"}
+    assert services["frontend"]["ports"] == ["127.0.0.1:8501:8501"]
     assert services["n8n"]["ports"] == ["127.0.0.1:5678:5678"]
     for name in ("frontend", "n8n"):
         assert networks_of(services[name]) == {"yahya_internal", "yahya_edge"}
@@ -313,6 +314,12 @@ def test_usage_statistics_are_switched_off_everywhere():
     services = compose()["services"]
     assert services["backend"]["environment"]["ANONYMIZED_TELEMETRY"] == "False"
     assert services["frontend"]["environment"]["STREAMLIT_BROWSER_GATHER_USAGE_STATS"] == "false"
+    backend_main = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+    assert '"ANONYMIZED_TELEMETRY", "False"' in backend_main
+    assert '"OPENAI_AGENTS_DISABLE_TRACING", "1"' in backend_main
+    frontend_app = (ROOT / "frontend" / "app.py").read_text(encoding="utf-8")
+    assert '"STREAMLIT_BROWSER_GATHER_USAGE_STATS", "false"' in frontend_app
+    assert "gatherUsageStats = false" in (ROOT / "frontend" / ".streamlit" / "config.toml").read_text(encoding="utf-8")
     for source in ("feedback_loop/chroma_db.py", "feedback_loop/case_precedents.py"):
         assert "anonymized_telemetry=False" in (ROOT / "backend" / source).read_text(encoding="utf-8")
 

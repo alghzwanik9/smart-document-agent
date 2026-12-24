@@ -50,7 +50,7 @@ services:
     depends_on:
       - backend
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8501:8501"
     networks:
       - yahya_internal
       - yahya_edge

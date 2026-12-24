@@ -1,11 +1,17 @@
 """Entry point: `uvicorn main:app` from the backend folder."""
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+# Switch telemetry and SDK tracing off in code too, so direct/sidecar runs outside Docker stay silent.
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
+os.environ.setdefault("OPENAI_AGENTS_DISABLE_TRACING", "1")
 
-from api.v1 import analytics, documents, drafts, feedback, yahya_system
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+
+from api.v1 import analytics, documents, drafts, feedback, local_ops, yahya_system
 from core.config import Settings, load_settings
 from database.connection import Database
 from document_processing.layout_store import LayoutStore
@@ -14,6 +20,7 @@ from document_processing.ocr import make_ocr, with_vlm_fallback
 from feedback_loop.case_precedents import PrecedentStore
 from feedback_loop.chroma_db import CorrectionStore
 from feedback_loop.learning_agent import LearningAgent
+from services.local_lock import LocalLockManager
 from services.privacy import protect_access_log
 
 
@@ -30,11 +37,27 @@ def create_app(settings: Settings | None = None, extractor=None, ocr_page=None, 
         app.state.db = Database(settings.db_url, settings.national_id_hash_key)
         app.state.db.create_tables()
         app.state.layouts = layouts or LayoutStore(app.state.db)
+        app.state.local_lock = LocalLockManager(settings.storage_dir)
         yield
         app.state.db.dispose()
 
     app = FastAPI(title="HR Analysis", lifespan=lifespan)
     app.state.settings = settings
+    app.state.local_lock = LocalLockManager(settings.storage_dir)
+
+    if settings.lock_enforce_api:
+        @app.middleware("http")
+        async def _enforce_local_lock(request, call_next):
+            path = request.url.path
+            exempt = (
+                path == "/health"
+                or path.startswith("/local/lock/")
+                or path.startswith("/api/v1/local/lock/")
+            )
+            if not exempt and app.state.local_lock.is_configured():
+                if not app.state.local_lock.validate_and_touch(request.headers.get("X-Lock-Token")):
+                    return JSONResponse(status_code=423, content={"detail": "Session is locked"})
+            return await call_next(request)
     app.state.extractor = extractor or LLMExtractor(settings)
     app.state.ocr_page = ocr_page or make_ocr(settings.ocr_languages)
     read_with_vlm = getattr(app.state.extractor, "read_page", None)
@@ -52,6 +75,8 @@ def create_app(settings: Settings | None = None, extractor=None, ocr_page=None, 
     app.include_router(yahya_system.router, prefix="/api/v1/yahya", include_in_schema=False)
     app.include_router(drafts.router, prefix="/drafts")
     app.include_router(drafts.router, prefix="/api/v1/drafts", include_in_schema=False)
+    app.include_router(local_ops.router, prefix="/local")
+    app.include_router(local_ops.router, prefix="/api/v1/local", include_in_schema=False)
 
     @app.get("/health")
     def health() -> dict:

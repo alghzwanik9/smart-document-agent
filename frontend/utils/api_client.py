@@ -84,8 +84,10 @@ class ApiClient:
         return cls(api_url, api_key)
 
     def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
+        extra_headers = kwargs.pop("headers", None)
+        headers = {**self._headers, **(extra_headers or {})}
         try:
-            response = self._client.request(method, f"{self.base_url}{path}", headers=self._headers, **kwargs)
+            response = self._client.request(method, f"{self.base_url}{path}", headers=headers, **kwargs)
         except httpx.TransportError as exc:
             raise Unreachable(self.base_url) from exc
         if response.is_error:
@@ -199,6 +201,100 @@ class ApiClient:
 
     def export_yahya_sync(self, format: str = "json") -> httpx.Response:
         return self._request("GET", "/yahya/sync-export", params={"format": format})
+
+    # ------------------------------------------------------------------ Step 12 Phase C: local lock, backup & payroll
+    @staticmethod
+    def _lock_headers(lock_token: str | None) -> dict[str, str]:
+        return {"X-Lock-Token": lock_token} if lock_token else {}
+
+    def get_lock_status(self, lock_token: str | None = None) -> dict:
+        return self._request("GET", "/local/lock/status", headers=self._lock_headers(lock_token)).json()
+
+    def setup_lock(self, password: str, idle_timeout_minutes: int = 15, current_password: str | None = None) -> dict:
+        payload: dict = {"password": password, "idle_timeout_minutes": idle_timeout_minutes}
+        if current_password:
+            payload["current_password"] = current_password
+        return self._request("POST", "/local/lock/setup", json=payload).json()
+
+    def unlock_session(self, password: str) -> dict:
+        return self._request("POST", "/local/lock/unlock", json={"password": password}).json()
+
+    def touch_lock(self, lock_token: str) -> dict:
+        return self._request("POST", "/local/lock/touch", headers=self._lock_headers(lock_token)).json()
+
+    def lock_session(self, lock_token: str | None = None) -> dict:
+        return self._request("POST", "/local/lock/lock", headers=self._lock_headers(lock_token)).json()
+
+    def disable_lock(self, current_password: str) -> dict:
+        return self._request("POST", "/local/lock/disable", json={"password": current_password}).json()
+
+    def export_backup(self, password: str, lock_token: str | None = None) -> "Export":
+        response = self._request(
+            "POST", "/local/backup/export",
+            json={"password": password},
+            headers=self._lock_headers(lock_token),
+            timeout=DRAFT_TIMEOUT_SECONDS,
+        )
+        return Export(
+            content=response.content,
+            filename=_download_name(response.headers.get("Content-Disposition", "")) or "hr-analysis-backup.hrabk",
+            media_type=response.headers.get("Content-Type", "application/octet-stream"),
+            unplaced=[],
+        )
+
+    def restore_backup(self, filename: str, data: bytes, password: str, lock_token: str | None = None) -> dict:
+        return self._request(
+            "POST", "/local/backup/restore",
+            files={"file": (filename, data)},
+            data={"password": password},
+            headers=self._lock_headers(lock_token),
+            timeout=DRAFT_TIMEOUT_SECONDS,
+        ).json()
+
+    def get_hardware_status(self, lock_token: str | None = None) -> dict:
+        return self._request("GET", "/local/hardware", headers=self._lock_headers(lock_token)).json()
+
+    def run_payroll_team(self, document_id: int, compare_with_document_id: int | None = None,
+                         lock_token: str | None = None) -> dict:
+        payload: dict = {"document_id": document_id}
+        if compare_with_document_id is not None:
+            payload["compare_with_document_id"] = compare_with_document_id
+        return self._request("POST", "/local/payroll/run", json=payload,
+                             headers=self._lock_headers(lock_token)).json()
+
+    def export_payroll_part(self, document_id: int, part: Literal["bundle_xlsx", "clean_csv", "issues_csv"],
+                            lock_token: str | None = None) -> "Export":
+        response = self._request(
+            "POST", "/local/payroll/export",
+            json={"document_id": document_id, "part": part, "approved": True},
+            headers=self._lock_headers(lock_token),
+        )
+        return Export(
+            content=response.content,
+            filename=_download_name(response.headers.get("Content-Disposition", "")) or part,
+            media_type=response.headers.get("Content-Type", "application/octet-stream"),
+            unplaced=[],
+        )
+
+    def approve_payroll_rule(self, document_id: int, raw_column: str, field_name: str,
+                             lock_token: str | None = None) -> dict:
+        return self._request(
+            "POST", "/local/payroll/approve-rule",
+            json={"document_id": document_id, "raw_column": raw_column, "field_name": field_name, "approved": True},
+            headers=self._lock_headers(lock_token),
+        ).json()
+
+    def payroll_chat(self, prompt: str, document_id: int | None = None, use_llm: bool = False,
+                     lock_token: str | None = None) -> dict:
+        payload: dict = {"prompt": prompt, "use_llm": use_llm}
+        if document_id is not None:
+            payload["document_id"] = document_id
+        return self._request(
+            "POST", "/local/payroll/chat",
+            json=payload,
+            headers=self._lock_headers(lock_token),
+            timeout=DRAFT_TIMEOUT_SECONDS,
+        ).json()
 
 
 

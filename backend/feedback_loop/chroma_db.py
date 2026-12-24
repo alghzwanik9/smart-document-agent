@@ -40,7 +40,24 @@ class CorrectionStore:
     def __init__(self, path: Path, embedding_function=None):
         self._path = path
         self._embedding_function = embedding_function
+        self._client = None
         self._collection = None
+
+    def close(self) -> None:
+        """Releases ChromaDB's open SQLite handle (required before replacing files on Windows during backup restore)."""
+        client, self._client, self._collection = self._client, None, None
+        if client is not None:
+            system = getattr(client, "_system", None)
+            if system is not None and callable(getattr(system, "stop", None)):
+                try:
+                    system.stop()
+                except Exception:
+                    pass
+            try:
+                from chromadb.api.client import SharedSystemClient
+                SharedSystemClient.clear_system_cache()
+            except Exception:
+                pass
 
     @property
     def collection(self):
@@ -49,8 +66,8 @@ class CorrectionStore:
             from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
 
             self._path.mkdir(parents=True, exist_ok=True)
-            client = chromadb.PersistentClient(path=str(self._path), settings=chromadb.Settings(anonymized_telemetry=False))
-            self._collection = client.get_or_create_collection(
+            self._client = chromadb.PersistentClient(path=str(self._path), settings=chromadb.Settings(anonymized_telemetry=False))
+            self._collection = self._client.get_or_create_collection(
                 COLLECTION, metadata={"hnsw:space": "cosine"},
                 embedding_function=self._embedding_function or DefaultEmbeddingFunction(),
             )

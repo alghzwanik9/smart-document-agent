@@ -36,6 +36,7 @@ class Settings:
     draft_precedents: int = DEFAULT_DRAFT_PRECEDENTS            # closed cases a draft may be built from
     draft_max_distance: float = DEFAULT_DRAFT_MAX_DISTANCE      # farther than this a closed case is not a precedent
     national_id_hash_key: str = field(default="", repr=False)   # secret for the keyed (HMAC) national-ID hash; empty keeps the plain sha256
+    lock_enforce_api: bool = False      # when True and a local PIN lock exists, all API routes require X-Lock-Token
 
     @property
     def precedents_dir(self) -> Path:
@@ -108,4 +109,5 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         draft_precedents=_number(env, "DRAFT_PRECEDENTS", DEFAULT_DRAFT_PRECEDENTS, int),
         draft_max_distance=_number(env, "DRAFT_MAX_DISTANCE", DEFAULT_DRAFT_MAX_DISTANCE, float),
         national_id_hash_key=_national_id_key(env),
+        lock_enforce_api=_flag(env, "LOCK_ENFORCE_API", False),
     )
